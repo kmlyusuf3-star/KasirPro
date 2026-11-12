@@ -1,0 +1,122 @@
+[
+  {
+    "id": "column.public.orders.assignedBaristaId",
+    "label": "Add column \"assignedBaristaId\" to \"orders\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "column",
+        "name": "assignedBaristaId",
+        "table": "orders"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure column \"assignedBaristaId\" is missing",
+        "sql": "SELECT NOT EXISTS (SELECT 1 AS \"one\" FROM \"information_schema\".\"columns\" WHERE (\"table_schema\" = $1 AND \"table_name\" = $2 AND \"column_name\" = $3)) AS \"result\"",
+        "params": [
+          "public",
+          "orders",
+          "assignedBaristaId"
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "column \"assignedBaristaId\" on \"orders\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "add column \"assignedBaristaId\"",
+        "sql": "ALTER TABLE \"public\".\"orders\" ADD COLUMN \"assignedBaristaId\" int4"
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify column \"assignedBaristaId\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"information_schema\".\"columns\" WHERE (\"table_schema\" = $1 AND \"table_name\" = $2 AND \"column_name\" = $3)) AS \"result\"",
+        "params": [
+          "public",
+          "orders",
+          "assignedBaristaId"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "column \"assignedBaristaId\" on \"orders\""
+        }
+      },
+      {
+        "description": "verify column \"assignedBaristaId\" has type \"integer\"",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_attribute\" AS \"a\" INNER JOIN \"pg_class\" AS \"c\" ON \"c\".\"oid\" = \"a\".\"attrelid\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"relnamespace\" WHERE (\"n\".\"nspname\" = $1 AND \"c\".\"relname\" = $2 AND \"a\".\"attname\" = $3 AND (format_type(\"a\".\"atttypid\", \"a\".\"atttypmod\")) = $4 AND NOT (\"a\".\"attisdropped\"))) AS \"result\"",
+        "params": [
+          "public",
+          "orders",
+          "assignedBaristaId",
+          "integer"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "column.public.orders.assignedBaristaName",
+    "label": "Add column \"assignedBaristaName\" to \"orders\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "column",
+        "name": "assignedBaristaName",
+        "table": "orders"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure column \"assignedBaristaName\" is missing",
+        "sql": "SELECT NOT EXISTS (SELECT 1 AS \"one\" FROM \"information_schema\".\"columns\" WHERE (\"table_schema\" = $1 AND \"table_name\" = $2 AND \"column_name\" = $3)) AS \"result\"",
+        "params": [
+          "public",
+          "orders",
+          "assignedBaristaName"
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "column \"assignedBaristaName\" on \"orders\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "add column \"assignedBaristaName\"",
+        "sql": "ALTER TABLE \"public\".\"orders\" ADD COLUMN \"assignedBaristaName\" text"
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify column \"assignedBaristaName\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"information_schema\".\"columns\" WHERE (\"table_schema\" = $1 AND \"table_name\" = $2 AND \"column_name\" = $3)) AS \"result\"",
+        "params": [
+          "public",
+          "orders",
+          "assignedBaristaName"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "column \"assignedBaristaName\" on \"orders\""
+        }
+      },
+      {
+        "description": "verify column \"assignedBaristaName\" has type \"text\"",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_attribute\" AS \"a\" INNER JOIN \"pg_class\" AS \"c\" ON \"c\".\"oid\" = \"a\".\"attrelid\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"relnamespace\" WHERE (\"n\".\"nspname\" = $1 AND \"c\".\"relname\" = $2 AND \"a\".\"attname\" = $3 AND (format_type(\"a\".\"atttypid\", \"a\".\"atttypmod\")) = $4 AND NOT (\"a\".\"attisdropped\"))) AS \"result\"",
+        "params": [
+          "public",
+          "orders",
+          "assignedBaristaName",
+          "text"
+        ]
+      }
+    ]
+  }
+]

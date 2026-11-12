@@ -1,0 +1,280 @@
+// use prisma-8
+
+enum UserRole {
+  @@type("pg/text@1")
+  OWNER
+  MANAGER
+  CASHIER
+  WAITER
+  BARISTA
+  KITCHEN
+  INVENTORY
+  TV
+}
+
+enum TableStatus {
+  @@type("pg/text@1")
+  AVAILABLE
+  OCCUPIED
+  RESERVED
+  CLEANING
+}
+
+enum OrderChannel {
+  @@type("pg/text@1")
+  DINE_IN
+  TAKEAWAY
+}
+
+enum OrderStatus {
+  @@type("pg/text@1")
+  NEW
+  WAITING_PAYMENT
+  WAITING
+  IN_PROGRESS
+  READY
+  SERVED
+  PAID
+  CANCELLED
+}
+
+enum PaymentStatus {
+  @@type("pg/text@1")
+  UNPAID
+  PARTIAL
+  PAID
+}
+
+enum OrderStation {
+  @@type("pg/text@1")
+  BAR
+  KITCHEN
+}
+
+enum ItemStatus {
+  @@type("pg/text@1")
+  WAITING
+  MAKING
+  READY
+  SERVED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  @@type("pg/text@1")
+  CASH
+  QRIS
+  DEBIT
+  CREDIT
+  E_WALLET
+}
+
+model User {
+  id           Int       @id @default(autoincrement())
+  email        String    @unique
+  fullName     String
+  passwordHash String
+  role         UserRole  @default(CASHIER)
+  isActive     Boolean   @default(true)
+  approvalStatus String  @default("ACTIVE")
+  isRootOwner  Boolean   @default(false)
+  shift        String    @default("Pagi")
+  username     String?   @unique
+  avatarUrl    String?
+  theme        String    @default("dark")
+  createdAt    DateTime  @default(now())
+  orders       Order[]
+  notifications Notification[]
+
+  @@map("users")
+}
+
+model Category {
+  id          Int        @id @default(autoincrement())
+  name        String     @unique
+  description String?
+  isActive    Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+  menuItems   MenuItem[]
+
+  @@map("categories")
+}
+
+model MenuItem {
+  id          Int         @id @default(autoincrement())
+  name        String
+  description String?
+  price       Int
+  imageUrl    String?
+  isAvailable Boolean     @default(true)
+  isBundle    Boolean     @default(false)
+  stockQuantity Int?
+  unitLabel   String      @default("porsi")
+  station     OrderStation @default(BAR)
+  categoryId  Int
+  category    Category    @relation(fields: [categoryId], references: [id])
+  orderItems  OrderItem[]
+  bundleComponents BundleComponent[] @relation("BundleParts")
+  partOfBundles BundleComponent[] @relation("BundleMenu")
+  createdAt   DateTime    @default(now())
+
+  @@map("menu_items")
+}
+
+model DiningTable {
+  id        Int         @id @default(autoincrement())
+  name      String      @unique
+  capacity  Int         @default(2)
+  status    TableStatus @default(AVAILABLE)
+  orders    Order[]
+  createdAt DateTime    @default(now())
+
+  @@map("dining_tables")
+}
+
+model Order {
+  id            Int         @id @default(autoincrement())
+  orderNumber   String      @unique
+  channel       OrderChannel @default(DINE_IN)
+  status        OrderStatus @default(NEW)
+  paymentStatus PaymentStatus @default(UNPAID)
+  customerName  String?
+  customerPhone String?
+  customerAddress String?
+  priority      String      @default("NORMAL")
+  assignedBaristaId Int?
+  assignedBaristaName String?
+  paymentProofUrl String?
+  paymentProofUploadedAt DateTime?
+  note          String?
+  subtotal      Int
+  tax           Int         @default(0)
+  discount      Int         @default(0)
+  total         Int
+  tableId       Int?
+  table         DiningTable? @relation(fields: [tableId], references: [id])
+  createdById   Int?
+  createdBy     User?       @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  items         OrderItem[]
+  payments      Payment[]
+  statusHistory OrderStatusHistory[]
+  helpRequests  HelpRequest[]
+  createdAt     DateTime    @default(now())
+
+  @@map("orders")
+}
+
+model BundleComponent {
+  id             Int      @id @default(autoincrement())
+  bundleMenuId   Int
+  bundleMenu     MenuItem @relation("BundleParts", fields: [bundleMenuId], references: [id], onDelete: Cascade)
+  componentMenuId Int
+  componentMenu  MenuItem @relation("BundleMenu", fields: [componentMenuId], references: [id])
+  quantity       Int      @default(1)
+
+  @@map("bundle_components")
+}
+
+model PriceHistory {
+  id          Int      @id @default(autoincrement())
+  menuItemId  Int
+  menuName    String
+  oldPrice    Int
+  newPrice    Int
+  reason      String
+  changedBy   String
+  createdAt   DateTime @default(now())
+
+  @@map("price_history")
+}
+
+model ActivityLog {
+  id          Int      @id @default(autoincrement())
+  actorId     Int?
+  actorName   String
+  actorRole   String
+  action      String
+  details     String
+  category    String   @default("order")
+  createdAt   DateTime @default(now())
+
+  @@map("activity_logs")
+}
+
+model AppSetting {
+  id          Int      @id @default(1)
+  appName     String   @default("CafePro")
+  tagline     String   @default("Good Coffee, Good Mood")
+  logoUrl     String?
+  updatedAt   DateTime @default(now())
+
+  @@map("app_settings")
+}
+
+model Notification {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  type      String   @default("order")
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@map("notifications")
+}
+
+model OrderStatusHistory {
+  id        Int      @id @default(autoincrement())
+  orderId   Int
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  status    String
+  actorName String
+  note      String?
+  createdAt DateTime @default(now())
+
+  @@map("order_status_history")
+}
+
+model HelpRequest {
+  id        Int      @id @default(autoincrement())
+  orderId   Int?
+  order     Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  userId    Int
+  userName  String
+  station   String
+  details   String
+  status    String   @default("OPEN")
+  createdAt DateTime @default(now())
+
+  @@map("help_requests")
+}
+
+model OrderItem {
+  id          Int          @id @default(autoincrement())
+  orderId     Int
+  order       Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItemId  Int
+  menuItem    MenuItem     @relation(fields: [menuItemId], references: [id])
+  menuName    String
+  quantity    Int
+  unitPrice   Int
+  lineTotal   Int
+  note        String?
+  station     OrderStation
+  status      ItemStatus   @default(WAITING)
+  createdAt   DateTime     @default(now())
+
+  @@map("order_items")
+}
+
+model Payment {
+  id        Int           @id @default(autoincrement())
+  orderId   Int
+  order     Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  method    PaymentMethod
+  amount    Int
+  createdAt DateTime      @default(now())
+
+  @@map("payments")
+}
