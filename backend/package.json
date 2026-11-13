@@ -11,6 +11,7 @@
     "db:plan": "prisma migration plan",
     "db:migrate": "prisma db migrate --advance-ref db && tsx scripts/seed-catalog.ts",
     "db:seed": "tsx scripts/seed-catalog.ts",
+    "db:merge-cashier-role": "tsx scripts/merge-cashier-role.ts",
     "db:verify": "prisma db verify"
   },
   "dependencies": {

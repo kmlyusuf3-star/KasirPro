@@ -8,10 +8,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 
 const staffRoles: { value: UserRole; label: string }[] = [
-  { value: 'CASHIER', label: 'Cashier' },
-  { value: 'WAITER', label: 'Waiter' },
+  { value: 'WAITER', label: 'Waiters' },
   { value: 'BARISTA', label: 'Barista' },
-  { value: 'KITCHEN', label: 'Cook / Kitchen' },
   { value: 'TV', label: 'TV Bar / Kitchen' },
 ];
 
@@ -32,7 +30,7 @@ export function AuthScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [username, setUsername] = useState('');
-  const [role, setRole] = useState<UserRole>('CASHIER');
+  const [role, setRole] = useState<UserRole>('WAITER');
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [successMessage, setSuccessMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
@@ -80,14 +78,14 @@ export function AuthScreen() {
     setErrorMessage('');
     setSuccessMessage('');
     const result = isRegistering
-      ? newStaffSchema.safeParse({ fullName, username, email, password, role: needsInitialSetup ? 'CASHIER' : role, shift: 'Pagi' })
+      ? newStaffSchema.safeParse({ fullName, username, email, password, role: needsInitialSetup ? 'WAITER' : role, shift: 'Pagi' })
       : loginSchema.safeParse({ identifier: email, password });
     if (!result.success) { setErrorMessage(result.error.issues[0]?.message ?? 'Periksa kembali data yang diisi.'); return; }
 
     setIsSubmitting(true);
     try {
       if (isRegistering) {
-        const staffData = newStaffSchema.parse({ fullName, username, email, password, role: needsInitialSetup ? 'CASHIER' : role, shift: 'Pagi' });
+        const staffData = newStaffSchema.parse({ fullName, username, email, password, role: needsInitialSetup ? 'WAITER' : role, shift: 'Pagi' });
         if (needsInitialSetup) {
           await setupStaff(staffData);
         } else {

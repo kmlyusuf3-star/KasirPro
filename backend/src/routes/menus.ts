@@ -26,30 +26,30 @@ const menuSchema = z.object({
   components: z.array(z.object({ menuItemId: z.coerce.number().int().positive(), quantity: z.coerce.number().int().min(1).max(50) })).optional().default([]),
 });
 
-menusRouter.get('/categories', requireRoles('CASHIER', 'WAITER'), async (_request, response) => {
+menusRouter.get('/categories', requireRoles('WAITER'), async (_request, response) => {
   const categories = await db.orm.public.Category.orderBy((category) => category.name.asc()).all();
   response.json({ data: categories });
 });
 
-menusRouter.post('/categories', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+menusRouter.post('/categories', requireRoles('WAITER'), async (request, response) => {
   const input = categorySchema.parse(request.body);
   const category = await db.orm.public.Category.create({ name: input.name, description: input.description || null, isActive: true });
   await writeActivity(getSessionUser(response), 'Menambah kategori menu', category.name, 'menu');
   response.status(201).json({ message: 'Kategori berhasil ditambahkan.', data: category });
 });
 
-menusRouter.get('/', requireRoles('CASHIER', 'WAITER'), async (_request, response) => {
+menusRouter.get('/', requireRoles('WAITER'), async (_request, response) => {
   const menus = await db.orm.public.MenuItem.include('category').orderBy((menu) => menu.name.asc()).all();
   const components = await db.orm.public.BundleComponent.all();
   response.json({ data: menus.map((menu) => ({ ...menu, components: components.filter((part) => part.bundleMenuId === menu.id) })) });
 });
 
-menusRouter.get('/price-history', requireRoles('CASHIER', 'WAITER'), async (_request, response) => {
+menusRouter.get('/price-history', requireRoles('WAITER'), async (_request, response) => {
   const history = await db.orm.public.PriceHistory.orderBy((item) => item.createdAt.desc()).limit(300).all();
   response.json({ data: history });
 });
 
-menusRouter.post('/', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+menusRouter.post('/', requireRoles('WAITER'), async (request, response) => {
   const input = menuSchema.parse(request.body);
   const category = await db.orm.public.Category.first({ id: input.categoryId });
   if (!category || !category.isActive) throw new HttpError(400, 'Kategori yang dipilih tidak ditemukan atau sudah nonaktif.', 'CATEGORY_NOT_FOUND');
@@ -71,7 +71,7 @@ menusRouter.post('/', requireRoles('CASHIER', 'WAITER'), async (request, respons
   response.status(201).json({ message: 'Menu berhasil ditambahkan.', data: menu });
 });
 
-menusRouter.patch('/:id', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+menusRouter.patch('/:id', requireRoles('WAITER'), async (request, response) => {
   const id = z.coerce.number().int().positive().parse(request.params.id);
   const input = menuSchema.partial().extend({ priceChangeReason: z.string().trim().max(200).optional() }).parse(request.body);
   const existing = await db.orm.public.MenuItem.first({ id });
@@ -100,7 +100,7 @@ menusRouter.patch('/:id', requireRoles('CASHIER', 'WAITER'), async (request, res
   response.json({ message: 'Menu berhasil diperbarui.', data: updated });
 });
 
-menusRouter.delete('/:id', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+menusRouter.delete('/:id', requireRoles('WAITER'), async (request, response) => {
   const id = z.coerce.number().int().positive().parse(request.params.id);
   const updated = await db.orm.public.MenuItem.where({ id }).update({ isAvailable: false });
   if (!updated) throw new HttpError(404, 'Menu tidak ditemukan.', 'MENU_NOT_FOUND');

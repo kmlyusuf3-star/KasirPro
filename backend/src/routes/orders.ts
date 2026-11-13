@@ -105,7 +105,7 @@ async function getPaidQrisStatus(paymentOrderId: string, total: number) {
   return { paid: true, status };
 }
 
-ordersRouter.get('/queue', requireRoles('BARISTA', 'KITCHEN'), async (_request, response) => {
+ordersRouter.get('/queue', requireRoles('BARISTA'), async (_request, response) => {
   const orders = await db.orm.public.Order
     .include('items')
     .orderBy((order) => order.createdAt.asc())
@@ -135,7 +135,7 @@ ordersRouter.get('/queue', requireRoles('BARISTA', 'KITCHEN'), async (_request, 
   })) });
 });
 
-ordersRouter.get('/monitor', requireRoles('CASHIER', 'WAITER', 'TV'), async (_request, response) => {
+ordersRouter.get('/monitor', requireRoles('WAITER', 'TV'), async (_request, response) => {
   const viewer = getSessionUser(response);
   const orders = await db.orm.public.Order.include('items').orderBy((order) => order.createdAt.desc()).limit(100).all();
   const data = orders.filter((order) => order.status !== 'CANCELLED').map((order) => ({
@@ -156,7 +156,7 @@ ordersRouter.get('/monitor', requireRoles('CASHIER', 'WAITER', 'TV'), async (_re
   response.json({ data: viewer.role === 'TV' ? data.map(({ paymentStatus: _paymentStatus, subtotal: _subtotal, total: _total, ...screenOrder }) => screenOrder) : data });
 });
 
-ordersRouter.get('/', requireRoles('CASHIER', 'WAITER'), async (_request, response) => {
+ordersRouter.get('/', requireRoles('WAITER'), async (_request, response) => {
   const orders = await db.orm.public.Order
     .include('items')
     .include('payments')
@@ -167,7 +167,7 @@ ordersRouter.get('/', requireRoles('CASHIER', 'WAITER'), async (_request, respon
   response.json({ data: orders });
 });
 
-ordersRouter.post('/qris-payment', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+ordersRouter.post('/qris-payment', requireRoles('WAITER'), async (request, response) => {
   const details = orderDetailsSchema.parse(request.body);
   const currentUser = getSessionUser(response);
   const priced = await priceOrder(details);
@@ -197,7 +197,7 @@ ordersRouter.post('/qris-payment', requireRoles('CASHIER', 'WAITER'), async (req
   });
 });
 
-ordersRouter.post('/qris-payment/verify', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+ordersRouter.post('/qris-payment/verify', requireRoles('WAITER'), async (request, response) => {
   const input = z.object({ paymentOrderId: z.string().min(5).max(80), total: z.coerce.number().int().positive(), intentToken: z.string().min(20).max(5000) }).parse(request.body);
   const currentUser = getSessionUser(response);
   await verifyQrisIntent(input.intentToken, input.paymentOrderId, input.total, currentUser.id);
@@ -207,7 +207,7 @@ ordersRouter.post('/qris-payment/verify', requireRoles('CASHIER', 'WAITER'), asy
   response.json({ paymentConfirmed: paid, message: paid ? 'Pembayaran QRIS sudah dikonfirmasi.' : 'Pembayaran QRIS belum terkonfirmasi.', transactionStatus: status.transactionStatus });
 });
 
-ordersRouter.post('/', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+ordersRouter.post('/', requireRoles('WAITER'), async (request, response) => {
   const input = orderInputSchema.parse(request.body);
   const currentUser = getSessionUser(response);
   if (!input.payment) throw new HttpError(400, 'Pilih metode pembayaran sebelum membuat pesanan.', 'PAYMENT_METHOD_REQUIRED');
@@ -260,11 +260,11 @@ ordersRouter.post('/', requireRoles('CASHIER', 'WAITER'), async (request, respon
   });
 
   await writeActivity(currentUser, 'Membuat pesanan dan mencatat pembayaran', `${created.orderNumber} · ${orderItems.length} item · ${input.payment.method}.`, 'order');
-  await notifyRoles(['BARISTA', 'KITCHEN'], 'Pesanan baru', `${created.orderNumber} lunas dan siap masuk antrean proses.`, 'order');
+  await notifyRoles(['BARISTA'], 'Pesanan baru', `${created.orderNumber} lunas dan siap masuk antrean proses.`, 'order');
   response.status(201).json({ message: 'Pesanan berhasil dibuat, lunas, dan siap diproses.', data: created });
 });
 
-ordersRouter.post('/:id/sync-midtrans', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+ordersRouter.post('/:id/sync-midtrans', requireRoles('WAITER'), async (request, response) => {
   const id = z.coerce.number().int().positive().parse(request.params.id);
   const order = await db.orm.public.Order.first({ id });
   if (!order) throw new HttpError(404, 'Pesanan tidak ditemukan.', 'ORDER_NOT_FOUND');
@@ -342,9 +342,9 @@ ordersRouter.post('/:id/sync-midtrans', requireRoles('CASHIER', 'WAITER'), async
   if (reconciliation.updated) {
     await writeActivity(actor, 'Menyinkronkan pembayaran QRIS', `${order.orderNumber} · ${order.total}.`, 'payment');
     if (order.status !== 'CANCELLED' || reconciliation.reopened) {
-      await notifyRoles(['BARISTA', 'KITCHEN'], 'Pembayaran order diterima', `${order.orderNumber} sudah lunas dan masuk antrean.`, 'order');
+      await notifyRoles(['BARISTA'], 'Pembayaran order diterima', `${order.orderNumber} sudah lunas dan masuk antrean.`, 'order');
     } else {
-      await notifyRoles(['CASHIER', 'WAITER'], 'Pembayaran diterima untuk order batal', `${order.orderNumber} sudah lunas, tetapi stok tidak cukup untuk memulihkan order. Tindak lanjuti pelanggan.`, 'payment');
+      await notifyRoles(['WAITER'], 'Pembayaran diterima untuk order batal', `${order.orderNumber} sudah lunas, tetapi stok tidak cukup untuk memulihkan order. Tindak lanjuti pelanggan.`, 'payment');
     }
   }
 
@@ -358,16 +358,14 @@ ordersRouter.post('/:id/sync-midtrans', requireRoles('CASHIER', 'WAITER'), async
   });
 });
 
-ordersRouter.get('/help', requireRoles('CASHIER', 'WAITER'), async (_request, response) => {
+ordersRouter.get('/help', requireRoles('WAITER'), async (_request, response) => {
   const requests = await db.orm.public.HelpRequest.orderBy((item) => item.createdAt.desc()).limit(100).all();
   response.json({ data: requests });
 });
 
-ordersRouter.post('/help', requireRoles('BARISTA', 'KITCHEN'), async (request, response) => {
+ordersRouter.post('/help', requireRoles('BARISTA'), async (request, response) => {
   const input = z.object({ orderId: z.coerce.number().int().positive().optional(), station: z.enum(['BAR', 'KITCHEN']), details: z.string().trim().min(3).max(240).default('Butuh bantuan di workspace.') }).parse(request.body);
   const user = getSessionUser(response);
-  const requiredStation = user.role === 'BARISTA' ? 'BAR' : 'KITCHEN';
-  if (input.station !== requiredStation) throw new HttpError(403, 'Pilih stasiun sesuai role akun.', 'WRONG_STATION');
   const created = await db.orm.public.HelpRequest.create({
     orderId: input.orderId ?? null,
     userId: user.id,
@@ -377,11 +375,11 @@ ordersRouter.post('/help', requireRoles('BARISTA', 'KITCHEN'), async (request, r
     status: 'OPEN',
   });
   await writeActivity(user, 'Meminta bantuan', `${input.station}: ${input.details}`, 'order');
-  await notifyRoles(['CASHIER', 'WAITER'], 'Permintaan bantuan workspace', `${user.fullName} (${input.station}): ${input.details}`, 'system');
+  await notifyRoles(['WAITER'], 'Permintaan bantuan workspace', `${user.fullName} (${input.station}): ${input.details}`, 'system');
   response.status(201).json({ message: 'Permintaan bantuan dikirim ke tim kasir.', data: created });
 });
 
-ordersRouter.patch('/help/:id/resolve', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+ordersRouter.patch('/help/:id/resolve', requireRoles('WAITER'), async (request, response) => {
   const id = z.coerce.number().int().positive().parse(request.params.id);
   const updated = await db.orm.public.HelpRequest.where({ id }).update({ status: 'RESOLVED' });
   if (!updated) throw new HttpError(404, 'Permintaan bantuan tidak ditemukan.', 'HELP_NOT_FOUND');
@@ -389,14 +387,14 @@ ordersRouter.patch('/help/:id/resolve', requireRoles('CASHIER', 'WAITER'), async
   response.json({ message: 'Permintaan bantuan diselesaikan.', data: updated });
 });
 
-ordersRouter.get('/:id', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+ordersRouter.get('/:id', requireRoles('WAITER'), async (request, response) => {
   const id = z.coerce.number().int().positive().parse(request.params.id);
   const order = await db.orm.public.Order.include('items').include('payments').include('statusHistory').first({ id });
   if (!order) throw new HttpError(404, 'Pesanan tidak ditemukan.', 'ORDER_NOT_FOUND');
   response.json({ data: order });
 });
 
-ordersRouter.patch('/:id', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+ordersRouter.patch('/:id', requireRoles('WAITER'), async (request, response) => {
   const id = z.coerce.number().int().positive().parse(request.params.id);
   const input = z.object({
     customerName: z.string().trim().max(80).nullable().optional(),
@@ -411,7 +409,7 @@ ordersRouter.patch('/:id', requireRoles('CASHIER', 'WAITER'), async (request, re
     if (input.assignedBaristaId == null) changes['assignedBaristaName'] = null;
     else {
       const barista = await db.orm.public.User.first({ id: input.assignedBaristaId, role: 'BARISTA' });
-      if (!barista || !barista.isActive || barista.approvalStatus !== 'ACTIVE') throw new HttpError(400, 'Pilih akun Barista/Cook yang aktif.', 'BARISTA_NOT_AVAILABLE');
+      if (!barista || !barista.isActive || barista.approvalStatus !== 'ACTIVE') throw new HttpError(400, 'Pilih akun Barista yang aktif.', 'BARISTA_NOT_AVAILABLE');
       changes['assignedBaristaName'] = barista.fullName;
       await db.orm.public.Notification.create({ userId: barista.id, title: 'Order ditugaskan ke kamu', message: `Order akan masuk ke workspace-mu setelah pembayaran terverifikasi.`, type: 'order', isRead: false });
     }
@@ -422,7 +420,7 @@ ordersRouter.patch('/:id', requireRoles('CASHIER', 'WAITER'), async (request, re
   response.json({ message: 'Detail pesanan diperbarui.', data: updated });
 });
 
-ordersRouter.patch('/:id/status', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+ordersRouter.patch('/:id/status', requireRoles('WAITER'), async (request, response) => {
   const id = z.coerce.number().int().positive().parse(request.params.id);
   const input = z.object({ status: z.enum(['NEW', 'WAITING_PAYMENT', 'WAITING', 'IN_PROGRESS', 'READY', 'SERVED']), note: z.string().trim().max(200).optional() }).parse(request.body);
   const order = await db.orm.public.Order.first({ id });
@@ -444,11 +442,11 @@ ordersRouter.patch('/:id/status', requireRoles('CASHIER', 'WAITER'), async (requ
   const actor = getSessionUser(response);
   await db.orm.public.OrderStatusHistory.create({ orderId: id, status: input.status, actorName: actor.fullName, note: input.note ?? null });
   await writeActivity(actor, 'Mengubah status pesanan', `${order.orderNumber}: ${input.status}.`, 'order');
-  await notifyRoles(['BARISTA', 'KITCHEN'], 'Status pesanan berubah', `${order.orderNumber} · ${input.status}.`, 'order');
+  await notifyRoles(['BARISTA'], 'Status pesanan berubah', `${order.orderNumber} · ${input.status}.`, 'order');
   response.json({ message: 'Status pesanan diperbarui.', data: updated });
 });
 
-ordersRouter.delete('/:id', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+ordersRouter.delete('/:id', requireRoles('WAITER'), async (request, response) => {
   const id = z.coerce.number().int().positive().parse(request.params.id);
   const order = await db.orm.public.Order.first({ id });
   if (!order) throw new HttpError(404, 'Pesanan tidak ditemukan.', 'ORDER_NOT_FOUND');
@@ -466,7 +464,7 @@ ordersRouter.delete('/:id', requireRoles('CASHIER', 'WAITER'), async (request, r
   response.json({ message: 'Pesanan dibatalkan.', data: updated });
 });
 
-ordersRouter.post('/:id/ready', requireRoles('BARISTA', 'KITCHEN'), async (request, response) => {
+ordersRouter.post('/:id/ready', requireRoles('BARISTA'), async (request, response) => {
   const id = z.coerce.number().int().positive().parse(request.params.id);
   const user = getSessionUser(response);
   const order = await db.orm.public.Order.first({ id });
@@ -483,7 +481,7 @@ ordersRouter.post('/:id/ready', requireRoles('BARISTA', 'KITCHEN'), async (reque
     const updated = await db.orm.public.Order.where({ id }).update({ status: 'READY' });
     await db.orm.public.OrderStatusHistory.create({ orderId: id, status: 'READY', actorName: user.fullName, note: 'Semua menu sudah dicentang siap.' });
     await writeActivity(user, 'Menandai order siap disajikan', order.orderNumber, 'order');
-    await notifyRoles(['CASHIER', 'WAITER'], 'Pesanan siap disajikan', order.orderNumber + ' sudah siap.', 'order');
+    await notifyRoles(['WAITER'], 'Pesanan siap disajikan', order.orderNumber + ' sudah siap.', 'order');
     response.json({ message: 'Order siap disajikan.', data: updated });
     return;
   }
@@ -492,7 +490,7 @@ ordersRouter.post('/:id/ready', requireRoles('BARISTA', 'KITCHEN'), async (reque
 
 ordersRouter.patch(
   '/:orderId/items/:itemId/status',
-  requireRoles('BARISTA', 'KITCHEN'),
+  requireRoles('BARISTA'),
   async (request, response) => {
     const orderId = z.coerce.number().int().positive().parse(request.params.orderId);
     const itemId = z.coerce.number().int().positive().parse(request.params.itemId);
@@ -504,8 +502,6 @@ ordersRouter.patch(
     if (!order) throw new HttpError(404, 'Pesanan tidak ditemukan.', 'ORDER_NOT_FOUND');
     if (order.paymentStatus !== 'PAID') throw new HttpError(403, 'Workspace hanya menampilkan order dengan pembayaran terverifikasi.', 'PAYMENT_REQUIRED');
     if (['CANCELLED', 'READY', 'SERVED'].includes(order.status)) throw new HttpError(409, 'Order ini sudah ditutup untuk proses produksi.', 'ORDER_CLOSED');
-    const requiredStation = user.role === 'BARISTA' ? 'BAR' : 'KITCHEN';
-    if (item.station !== requiredStation) throw new HttpError(403, 'Item ini ditangani stasiun ' + item.station + '.', 'WRONG_STATION');
     if (item.status === 'CANCELLED' || item.status === 'SERVED') throw new HttpError(409, 'Item ini sudah ditutup.', 'ITEM_CLOSED');
     if (status === 'READY' && item.status !== 'MAKING' && item.status !== 'READY') {
       throw new HttpError(409, 'Klik On Process sebelum Checklist Ready.', 'INVALID_WORKFLOW');
@@ -525,7 +521,7 @@ ordersRouter.patch(
     response.json({ message: 'Checklist item tersimpan bersama untuk semua staf.', data: updatedItem, orderStatus });
   },
 );
-ordersRouter.post('/:id/verify-payment', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+ordersRouter.post('/:id/verify-payment', requireRoles('WAITER'), async (request, response) => {
   const id = z.coerce.number().int().positive().parse(request.params.id);
   const order = await db.orm.public.Order.include('payments').first({ id });
   if (!order) throw new HttpError(404, 'Pesanan tidak ditemukan.', 'ORDER_NOT_FOUND');
@@ -541,11 +537,11 @@ ordersRouter.post('/:id/verify-payment', requireRoles('CASHIER', 'WAITER'), asyn
     await db.orm.public.OrderStatusHistory.create({ orderId: id, status: 'WAITING', actorName: actor.fullName, note: 'Pembayaran terverifikasi.' });
   }
   await writeActivity(actor, 'Memverifikasi pembayaran', `${order.orderNumber} · Rp ${remaining.toLocaleString('id-ID')}.`, 'order');
-  await notifyRoles(['BARISTA', 'KITCHEN'], 'Pembayaran terverifikasi', `${order.orderNumber} masuk antrean produksi.`, 'payment');
+  await notifyRoles(['BARISTA'], 'Pembayaran terverifikasi', `${order.orderNumber} masuk antrean produksi.`, 'payment');
   response.json({ message: 'Pembayaran diverifikasi dan ditandai lunas.', data: { orderId: id, amount: remaining, paymentStatus: 'PAID' } });
 });
 
-ordersRouter.post('/:id/payments', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+ordersRouter.post('/:id/payments', requireRoles('WAITER'), async (request, response) => {
   const id = z.coerce.number().int().positive().parse(request.params.id);
   const input = z.object({
     method: z.enum(['CASH', 'QRIS', 'DEBIT', 'CREDIT', 'E_WALLET']),
@@ -582,7 +578,7 @@ ordersRouter.post('/:id/payments', requireRoles('CASHIER', 'WAITER'), async (req
   if (result.isPaid && paidOrder && ['NEW', 'WAITING_PAYMENT'].includes(paidOrder.status)) {
     await db.orm.public.Order.where({ id }).update({ status: 'WAITING' });
     await db.orm.public.OrderStatusHistory.create({ orderId: id, status: 'WAITING', actorName: actor.fullName, note: 'Pembayaran lunas.' });
-    await notifyRoles(['BARISTA', 'KITCHEN'], 'Order siap diproses', `${paidOrder.orderNumber} telah lunas.`, 'payment');
+    await notifyRoles(['BARISTA'], 'Order siap diproses', `${paidOrder.orderNumber} telah lunas.`, 'payment');
   }
   await writeActivity(actor, 'Mencatat pembayaran', `Order #${id} · Rp ${input.amount.toLocaleString('id-ID')}.`, 'order');
 

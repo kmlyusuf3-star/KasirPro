@@ -4,7 +4,7 @@ import { requireRoles } from '../middleware/auth.js';
 
 export const dashboardRouter = Router();
 
-dashboardRouter.get('/summary', requireRoles('CASHIER', 'WAITER'), async (_request, response) => {
+dashboardRouter.get('/summary', requireRoles('WAITER'), async (_request, response) => {
   const orders = await db.orm.public.Order.include('items').orderBy((order) => order.createdAt.desc()).limit(500).all();
 
   const now = new Date();
@@ -47,7 +47,7 @@ dashboardRouter.get('/summary', requireRoles('CASHIER', 'WAITER'), async (_reque
   });
 });
 
-dashboardRouter.get('/reports', requireRoles('CASHIER', 'WAITER'), async (_request, response) => {
+dashboardRouter.get('/reports', requireRoles('WAITER'), async (_request, response) => {
   const [orders, staff] = await Promise.all([
     db.orm.public.Order.include('items').orderBy((order) => order.createdAt.desc()).limit(1000).all(),
     db.orm.public.User.orderBy((user) => user.fullName.asc()).all(),
@@ -72,7 +72,7 @@ dashboardRouter.get('/reports', requireRoles('CASHIER', 'WAITER'), async (_reque
     averageOrderValue: paidOrders.length ? Math.round(paidOrders.reduce((sum, order) => sum + order.total, 0) / paidOrders.length) : 0,
     bestSellers: [...bestSeller.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, quantity]) => ({ name, quantity })),
     stations: [...stations.entries()].map(([station, stats]) => ({ station, ...stats })),
-    staff: staff.filter((user) => ['BARISTA', 'CASHIER'].includes(user.role) && user.approvalStatus === 'ACTIVE').map((user) => ({
+    staff: staff.filter((user) => ['BARISTA', 'WAITER'].includes(user.role) && user.approvalStatus === 'ACTIVE').map((user) => ({
       id: user.id, fullName: user.fullName, role: user.role, shift: user.shift,
       ordersCompleted: user.role === 'BARISTA'
         ? orders.filter((order) => order.assignedBaristaId === user.id && order.status === 'SERVED').length

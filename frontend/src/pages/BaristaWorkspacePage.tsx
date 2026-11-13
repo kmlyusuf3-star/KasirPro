@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BellRing, ChefHat, CircleCheck, Clock3, RefreshCw } from 'lucide-react';
-import { useAuth } from '@/contexts/AuthContext';
 import { api, getApiErrorMessage } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import type { CafeOrder, OrderItem, Station } from '@/types/cafe';
@@ -9,13 +8,12 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 
 export function BaristaWorkspacePage() {
-  const { user } = useAuth();
-  const station: Station = user?.role === 'KITCHEN' ? 'KITCHEN' : 'BAR';
-  const stationName = station === 'BAR' ? 'Bar' : 'Kitchen';
+  const stationName = 'Bar & Kitchen';
   const [orders, setOrders] = useState<CafeOrder[]>([]);
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState<number | null>(null);
   const [helpDetails, setHelpDetails] = useState('');
+  const [helpStation, setHelpStation] = useState<Station>('BAR');
   const [helpSent, setHelpSent] = useState(false);
 
   const load = useCallback(async () => {
@@ -34,8 +32,8 @@ export function BaristaWorkspacePage() {
     [orders],
   );
 
-  async function startStationItems(order: CafeOrder) {
-    const pendingItems = order.items.filter((item) => item.station === station && item.status === 'WAITING');
+  async function startOrderItems(order: CafeOrder) {
+    const pendingItems = order.items.filter((item) => item.status === 'WAITING');
     if (!pendingItems.length) return;
     setBusyId(order.id);
     setError('');
@@ -80,7 +78,7 @@ export function BaristaWorkspacePage() {
     setError('');
     setHelpSent(false);
     try {
-      await api.post('/orders/help', { station, details: helpDetails.trim() || 'Butuh bantuan di workspace.' });
+      await api.post('/orders/help', { station: helpStation, details: helpDetails.trim() || 'Butuh bantuan di workspace.' });
       setHelpSent(true);
       setHelpDetails('');
     } catch (reason) {
@@ -88,22 +86,23 @@ export function BaristaWorkspacePage() {
     }
   }
 
-  const myWorkCount = activeOrders.reduce((sum, order) => sum + order.items.filter((item) => item.station === station && item.status !== 'READY').length, 0);
-  const myReadyCount = activeOrders.reduce((sum, order) => sum + order.items.filter((item) => item.station === station && item.status === 'READY').length, 0);
+  const myWorkCount = activeOrders.reduce((sum, order) => sum + order.items.filter((item) => item.status === 'MAKING').length, 0);
+  const myReadyCount = activeOrders.reduce((sum, order) => sum + order.items.filter((item) => item.status === 'READY').length, 0);
 
   return <div className="space-y-5">
     <div className="flex flex-wrap items-end justify-between gap-3">
-      <div><Badge tone="amber"><ChefHat size={13} /> Layar kerja · {stationName}</Badge><h2 className="mt-2 text-2xl font-semibold">Workspace {stationName}</h2><p className="mt-1 text-sm text-[#95897b]">Mulai item di stasiunmu, lalu centang Checklist Ready. Status tersimpan untuk semua akun staf.</p></div>
+      <div><Badge tone="amber"><ChefHat size={13} /> Layar kerja · Bar & Kitchen</Badge><h2 className="mt-2 text-2xl font-semibold">Workspace Barista</h2><p className="mt-1 text-sm text-[#95897b]">Proses menu Bar dan Kitchen. Checklist item tersimpan bersama untuk semua akun Barista.</p></div>
       <Button variant="outline" className="min-h-11" onClick={() => void load()}><RefreshCw size={15} /> Segarkan antrean</Button>
     </div>
     {error && <p role="alert" className="rounded-xl border border-[#613a32] bg-[#34221f] p-3 text-sm text-[#e0a18a]">{error}</p>}
     <div className="grid gap-3 sm:grid-cols-3">
       <Card><CardContent className="p-5"><p className="text-xs text-[#95897b]">Order aktif</p><p className="mt-2 text-2xl font-semibold">{activeOrders.length}</p></CardContent></Card>
-      <Card><CardContent className="p-5"><p className="text-xs text-[#95897b]">Item {stationName} diproses</p><p className="mt-2 text-2xl font-semibold">{myWorkCount}</p></CardContent></Card>
-      <Card><CardContent className="p-5"><p className="text-xs text-[#95897b]">Item {stationName} ready</p><p className="mt-2 text-2xl font-semibold">{myReadyCount}</p></CardContent></Card>
+      <Card><CardContent className="p-5"><p className="text-xs text-[#95897b]">Item sedang diproses</p><p className="mt-2 text-2xl font-semibold">{myWorkCount}</p></CardContent></Card>
+      <Card><CardContent className="p-5"><p className="text-xs text-[#95897b]">Checklist ready</p><p className="mt-2 text-2xl font-semibold">{myReadyCount}</p></CardContent></Card>
     </div>
     <Card><CardContent className="flex flex-wrap items-end gap-3 p-4">
       <div className="mr-auto"><p className="text-sm font-semibold">Butuh bantuan?</p><p className="mt-1 text-xs text-[#95897b]">Tim kasir menerima notifikasi bantuan dari {stationName}.</p></div>
+      <label className="grid min-w-36 gap-1 text-xs text-[#95897b]">Area<select value={helpStation} onChange={(event) => setHelpStation(event.target.value as Station)} className="h-11 rounded-lg border border-[#594a38] bg-[#171513] px-3 text-sm text-[#eee7dc]"><option value="BAR">Bar</option><option value="KITCHEN">Kitchen</option></select></label>
       <label className="grid min-w-48 flex-1 gap-1 text-xs text-[#95897b]">Kendala singkat<input value={helpDetails} onChange={(event) => setHelpDetails(event.target.value)} placeholder="Contoh: mesin perlu bantuan" className="h-11 rounded-lg border border-[#594a38] bg-[#171513] px-3 text-sm text-[#eee7dc]" /></label>
       <Button className="min-h-11" onClick={() => void askHelp()}><BellRing size={15} /> Minta bantuan</Button>
       {helpSent && <span role="status" className="text-xs text-[#a9c4ad]">Permintaan terkirim.</span>}
@@ -111,7 +110,7 @@ export function BaristaWorkspacePage() {
     <div className="grid gap-4 2xl:grid-cols-2">
       {activeOrders.map((order) => {
         const items = order.items.filter((item) => !['SERVED', 'CANCELLED'].includes(item.status));
-        const pendingForStation = items.some((item) => item.station === station && item.status === 'WAITING');
+        const pendingForOrder = items.some((item) => item.status === 'WAITING');
         const activeItems = items.filter((item) => item.status !== 'CANCELLED');
         const everyItemReady = activeItems.length > 0 && activeItems.every((item) => item.status === 'READY');
         const canMarkReady = everyItemReady && order.status === 'IN_PROGRESS';
@@ -124,24 +123,23 @@ export function BaristaWorkspacePage() {
             </div>
             <div className="space-y-2">
               {items.map((item) => {
-                const isMyStation = item.station === station;
                 const isReady = item.status === 'READY';
                 return <div key={item.id} className="flex flex-col gap-3 rounded-xl border border-[#3c3329] bg-[#191715] p-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="min-w-0"><p className="text-sm font-medium">{item.quantity}× {item.menuName}</p>{item.note && <p className="mt-1 text-xs text-[#95897b]">{item.note}</p>}<div className="mt-2 flex flex-wrap items-center gap-2"><Badge tone={isMyStation ? 'blue' : undefined}>{item.station === 'BAR' ? 'Bar' : 'Kitchen'} · {itemStatus(item.status)}</Badge>{!isMyStation && <span className="text-[11px] text-[#796f64]">Dicek oleh stasiun lain</span>}</div></div>
-                  {isMyStation && item.status === 'MAKING' && <Button aria-pressed={false} className="min-h-11 w-full shrink-0 sm:w-auto" onClick={() => void toggleReady(order, item)} disabled={busyId === order.id}><CircleCheck size={16} /> Checklist Ready</Button>}
-                  {isMyStation && isReady && <Button aria-pressed={true} variant="outline" className="min-h-11 w-full shrink-0 border-[#34513d] text-[#a9c4ad] sm:w-auto" onClick={() => void toggleReady(order, item)} disabled={busyId === order.id}><CircleCheck size={16} /> Ready · batalkan cek</Button>}
+                  <div className="min-w-0"><p className="text-sm font-medium">{item.quantity}× {item.menuName}</p>{item.note && <p className="mt-1 text-xs text-[#95897b]">{item.note}</p>}<div className="mt-2 flex flex-wrap items-center gap-2"><Badge tone="blue">{item.station === 'BAR' ? 'Bar' : 'Kitchen'} · {itemStatus(item.status)}</Badge></div></div>
+                  {item.status === 'MAKING' && <Button aria-pressed={false} className="min-h-11 w-full shrink-0 sm:w-auto" onClick={() => void toggleReady(order, item)} disabled={busyId === order.id}><CircleCheck size={16} /> Checklist Ready</Button>}
+                  {isReady && <Button aria-pressed={true} variant="outline" className="min-h-11 w-full shrink-0 border-[#34513d] text-[#a9c4ad] sm:w-auto" onClick={() => void toggleReady(order, item)} disabled={busyId === order.id}><CircleCheck size={16} /> Ready · batalkan cek</Button>}
                 </div>;
               })}
             </div>
             <div className="flex flex-wrap gap-2 border-t border-[#302820] pt-3">
-              {pendingForStation && <Button className="min-h-11" onClick={() => void startStationItems(order)} disabled={busyId === order.id}><ChefHat size={15} /> On Process · {stationName}</Button>}
+              {pendingForOrder && <Button className="min-h-11" onClick={() => void startOrderItems(order)} disabled={busyId === order.id}><ChefHat size={15} /> On Process</Button>}
               {order.status === 'IN_PROGRESS' && <Button className="min-h-11" onClick={() => void markOrderReady(order)} disabled={!canMarkReady || busyId === order.id}><CircleCheck size={15} /> Order Ready</Button>}
               {order.status === 'IN_PROGRESS' && !everyItemReady && <span className="self-center text-xs text-[#796f64]">Checklist semua menu untuk mengaktifkan Order Ready.</span>}
             </div>
           </CardContent>
         </Card>;
       })}
-      {!activeOrders.length && <Card className="2xl:col-span-2"><CardContent className="p-12 text-center"><ChefHat className="mx-auto text-[#796f64]" size={30} /><p className="mt-3 font-medium">Antrean {stationName} kosong</p><p className="mt-1 text-sm text-[#95897b]">Order lunas akan muncul dan tersinkron otomatis ke akun Barista dan Kitchen.</p></CardContent></Card>}
+      {!activeOrders.length && <Card className="2xl:col-span-2"><CardContent className="p-12 text-center"><ChefHat className="mx-auto text-[#796f64]" size={30} /><p className="mt-3 font-medium">Antrean Bar & Kitchen kosong</p><p className="mt-1 text-sm text-[#95897b]">Order lunas akan muncul dan checklist ready tersinkron ke semua akun Barista.</p></CardContent></Card>}
     </div>
   </div>;
 }

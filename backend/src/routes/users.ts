@@ -8,6 +8,20 @@ import { HttpError } from '../middleware/errors.js';
 
 export const usersRouter = Router();
 const username = z.string().trim().min(3).max(40).regex(/^[a-zA-Z0-9._-]+$/).transform((value) => value.toLowerCase());
+const managedStaffSchema = z.object({
+  fullName: z.string().trim().min(2).max(80),
+  email: z.string().trim().email().max(120).transform((value) => value.toLowerCase()),
+  username: z.preprocess((value) => typeof value === 'string' && value.trim() === '' ? null : value, username.nullable()),
+  role: z.enum(['WAITER', 'BARISTA', 'TV']),
+  shift: z.string().trim().min(1).max(40),
+  newPassword: z.string().max(72).optional().refine((value) => !value || value.length >= 12, 'Password baru minimal 12 karakter.'),
+});
+
+function assertStaffIsManageable(target: { id: number; email: string; isRootOwner: boolean }, actorId: number) {
+  if (target.isRootOwner || target.email.toLowerCase() === 'kamalorangasik@gmail.com' || target.id === actorId) {
+    throw new HttpError(403, 'Akun Owner utama tidak dapat diedit, dinonaktifkan, atau dihapus.', 'ROOT_OWNER_PROTECTED');
+  }
+}
 
 usersRouter.get('/me', async (_request, response) => {
   const session = getSessionUser(response);
@@ -50,7 +64,7 @@ usersRouter.patch('/me/password', async (request, response) => {
   response.json({ message: 'Password berhasil diganti. Sesi aktif tetap berlaku.' });
 });
 
-usersRouter.get('/baristas', requireRoles('CASHIER', 'WAITER'), async (_request, response) => {
+usersRouter.get('/baristas', requireRoles('WAITER'), async (_request, response) => {
   const users = await db.orm.public.User.where({ role: 'BARISTA' }).orderBy((user) => user.fullName.asc()).all();
   response.json({ data: users.filter((user) => user.isActive && user.approvalStatus === 'ACTIVE').map(({ id, fullName, shift }) => ({ id, fullName, shift })) });
 });
@@ -79,4 +93,66 @@ usersRouter.patch('/:id/approval', requireRootOwner, async (request, response) =
   if (!updated) throw new HttpError(500, 'Status akun belum berhasil diperbarui.', 'APPROVAL_UPDATE_FAILED');
   const { passwordHash: _passwordHash, ...safeUser } = updated;
   response.json({ message: isApproved ? 'Akun staf disetujui.' : 'Pendaftaran akun ditolak.', data: safeUser });
+});
+
+usersRouter.patch('/:id', requireRootOwner, async (request, response) => {
+  const id = z.coerce.number().int().positive().parse(request.params.id);
+  const input = managedStaffSchema.parse(request.body);
+  const actor = getSessionUser(response);
+  const target = await db.orm.public.User.first({ id });
+  if (!target) throw new HttpError(404, 'Akun staf tidak ditemukan.', 'USER_NOT_FOUND');
+  assertStaffIsManageable(target, actor.id);
+
+  const existingEmail = await db.orm.public.User.first({ email: input.email });
+  if (existingEmail && existingEmail.id !== id) throw new HttpError(409, 'Email ini sudah digunakan akun lain.', 'EMAIL_TAKEN');
+  if (input.username) {
+    const existingUsername = await db.orm.public.User.first({ username: input.username });
+    if (existingUsername && existingUsername.id !== id) throw new HttpError(409, 'ID akun ini sudah digunakan akun lain.', 'USERNAME_TAKEN');
+  }
+
+  const { newPassword, ...profile } = input;
+  const changes = newPassword ? { ...profile, passwordHash: await hash(newPassword, 12) } : profile;
+  const updated = await db.orm.public.User.where({ id }).update(changes);
+  if (!updated) throw new HttpError(404, 'Akun staf tidak ditemukan.', 'USER_NOT_FOUND');
+  await writeActivity(actor, 'Mengedit akun staf', `${target.fullName} (${target.role}) diperbarui menjadi ${updated.fullName} (${updated.role}).`, 'user');
+  const { passwordHash: _passwordHash, ...safeUser } = updated;
+  response.json({ message: 'Akun staf diperbarui.', data: safeUser });
+});
+
+usersRouter.patch('/:id/active', requireRootOwner, async (request, response) => {
+  const id = z.coerce.number().int().positive().parse(request.params.id);
+  const { isActive } = z.object({ isActive: z.boolean() }).parse(request.body);
+  const actor = getSessionUser(response);
+  const target = await db.orm.public.User.first({ id });
+  if (!target) throw new HttpError(404, 'Akun staf tidak ditemukan.', 'USER_NOT_FOUND');
+  assertStaffIsManageable(target, actor.id);
+
+  if (isActive && !['ACTIVE', 'DISABLED'].includes(target.approvalStatus)) {
+    throw new HttpError(409, 'Akun pendaftar yang belum disetujui atau ditolak tidak dapat diaktifkan lewat menu ini.', 'ACCOUNT_NOT_APPROVED');
+  }
+  if (!isActive && !target.isActive) {
+    throw new HttpError(409, 'Akun ini memang sudah nonaktif.', 'ACCOUNT_ALREADY_DISABLED');
+  }
+
+  const updated = await db.orm.public.User.where({ id }).update({
+    isActive,
+    approvalStatus: isActive ? 'ACTIVE' : 'DISABLED',
+  });
+  if (!updated) throw new HttpError(404, 'Akun staf tidak ditemukan.', 'USER_NOT_FOUND');
+  await writeActivity(actor, isActive ? 'Mengaktifkan akun staf' : 'Menonaktifkan akun staf', `${target.fullName} (${target.role}).`, 'user');
+  const { passwordHash: _passwordHash, ...safeUser } = updated;
+  response.json({ message: isActive ? 'Akun staf diaktifkan.' : 'Akun staf dinonaktifkan.', data: safeUser });
+});
+
+usersRouter.delete('/:id', requireRootOwner, async (request, response) => {
+  const id = z.coerce.number().int().positive().parse(request.params.id);
+  const actor = getSessionUser(response);
+  const target = await db.orm.public.User.first({ id });
+  if (!target) throw new HttpError(404, 'Akun staf tidak ditemukan.', 'USER_NOT_FOUND');
+  assertStaffIsManageable(target, actor.id);
+
+  const deleted = await db.orm.public.User.where({ id }).delete();
+  if (!deleted) throw new HttpError(404, 'Akun staf tidak ditemukan.', 'USER_NOT_FOUND');
+  await writeActivity(actor, 'Menghapus akun staf', `${target.fullName} (${target.role}) dihapus.`, 'user');
+  response.json({ message: 'Akun staf dihapus. Riwayat order tetap tersimpan.' });
 });

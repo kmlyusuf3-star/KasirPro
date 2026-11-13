@@ -21,18 +21,16 @@ import { StaffApprovalsPage } from '@/pages/StaffApprovalsPage';
 
 type PageId = 'pos' | 'menus' | 'barista' | 'tv' | 'operations' | 'staff';
 const navigation: { id: PageId; label: string; icon: typeof ShoppingCart; roles: UserRole[]; rootOnly?: boolean }[] = [
-  { id: 'pos', label: 'Orders', icon: ShoppingCart, roles: ['CASHIER', 'WAITER'] },
-  { id: 'menus', label: 'Menu & Harga', icon: Coffee, roles: ['CASHIER', 'WAITER'] },
-  { id: 'operations', label: 'Riwayat & Laporan', icon: ReceiptText, roles: ['CASHIER', 'WAITER'] },
-  { id: 'staff', label: 'Akun Staff & Pengguna', icon: UsersRound, roles: ['CASHIER'], rootOnly: true },
-  { id: 'barista', label: 'Workspace Bar / Cook', icon: ChefHat, roles: ['BARISTA', 'KITCHEN'] },
+  { id: 'pos', label: 'Orders', icon: ShoppingCart, roles: ['WAITER'] },
+  { id: 'menus', label: 'Menu & Harga', icon: Coffee, roles: ['WAITER'] },
+  { id: 'operations', label: 'Riwayat & Laporan', icon: ReceiptText, roles: ['WAITER'] },
+  { id: 'staff', label: 'Akun Staff & Pengguna', icon: UsersRound, roles: ['WAITER'], rootOnly: true },
+  { id: 'barista', label: 'Workspace Barista', icon: ChefHat, roles: ['BARISTA'] },
   { id: 'tv', label: 'Monitor TV', icon: MonitorPlay, roles: ['TV'] },
 ];
 const roleLabels: Record<UserRole, string> = {
-  CASHIER: 'Cashier',
-  WAITER: 'Waiter',
-  BARISTA: 'Barista · Bar',
-  KITCHEN: 'Kitchen · Cook',
+  WAITER: 'Waiters',
+  BARISTA: 'Barista',
   TV: 'TV Bar / Kitchen',
 };
 
@@ -46,7 +44,7 @@ function AppContent() {
 
   useEffect(() => {
     if (!user) return;
-    setActivePage(user.role === 'TV' ? 'tv' : user.role === 'BARISTA' || user.role === 'KITCHEN' ? 'barista' : 'pos');
+    setActivePage(user.role === 'TV' ? 'tv' : user.role === 'BARISTA' ? 'barista' : 'pos');
   }, [user?.id, user?.role]);
 
   useEffect(() => {

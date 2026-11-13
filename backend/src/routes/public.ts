@@ -31,7 +31,7 @@ publicRouter.post('/orders', async (request, response) => {
     if (menu.stockQuantity !== null && menu.stockQuantity !== undefined && (requestedQuantities.get(menu.id) ?? 0) > menu.stockQuantity) throw new HttpError(409, `Stok ${menu.name} tidak mencukupi.`, 'STOCK_INSUFFICIENT');
     return { menuItemId: menu.id, menuName: menu.name, quantity: item.quantity, unitPrice: menu.price, lineTotal: menu.price * item.quantity, note: item.note || null, station: menu.station, status: 'WAITING' as const };
   });
-  const staff = await db.orm.public.User.where((user) => user.role.in(['CASHIER', 'WAITER'])).orderBy((user) => user.createdAt.asc()).limit(1).all();
+  const staff = await db.orm.public.User.where((user) => user.role.in(['WAITER'])).orderBy((user) => user.createdAt.asc()).limit(1).all();
   const creator = staff.find((user) => user.isActive && user.approvalStatus === 'ACTIVE');
   if (!creator) throw new HttpError(503, 'Portal pemesanan menunggu setup akun staf.', 'STAFF_NOT_CONFIGURED');
   const subtotal = orderItems.reduce((sum, item) => sum + item.lineTotal, 0);
@@ -62,7 +62,7 @@ publicRouter.post('/orders', async (request, response) => {
     return { order, items: orderItems };
   });
   await writeActivity(null, 'Pesanan pelanggan masuk', `${created.order.orderNumber} · ${input.customerName}.`, 'order');
-  await notifyRoles(['CASHIER', 'WAITER'], 'Pesanan pelanggan baru', `${created.order.orderNumber} menunggu pembayaran.`, 'order');
+  await notifyRoles(['WAITER'], 'Pesanan pelanggan baru', `${created.order.orderNumber} menunggu pembayaran.`, 'order');
   response.status(201).json({ message: 'Pesanan dibuat. Silakan unggah bukti pembayaran.', data: created });
 });
 
@@ -83,6 +83,6 @@ publicRouter.patch('/orders/:id/payment-proof', async (request, response) => {
   if (order.paymentStatus === 'PAID' || order.status === 'CANCELLED') throw new HttpError(409, 'Order tidak bisa menerima bukti pembayaran lagi.', 'ORDER_CLOSED');
   const updated = await db.orm.public.Order.where({ id }).update({ paymentProofUrl: input.imageDataUrl, paymentProofUploadedAt: new Date() });
   await writeActivity(null, 'Bukti pembayaran diunggah', order.orderNumber, 'order');
-  await notifyRoles(['CASHIER', 'WAITER'], 'Bukti pembayaran masuk', `${order.orderNumber} menunggu verifikasi.`, 'payment');
+  await notifyRoles(['WAITER'], 'Bukti pembayaran masuk', `${order.orderNumber} menunggu verifikasi.`, 'payment');
   response.json({ message: 'Bukti pembayaran terkirim dan menunggu verifikasi.', data: { id: updated?.id, paymentProofUploadedAt: updated?.paymentProofUploadedAt } });
 });

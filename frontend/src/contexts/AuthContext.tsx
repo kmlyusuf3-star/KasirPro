@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { api, getApiErrorMessage } from '@/lib/api';
 
-export type UserRole = 'CASHIER' | 'WAITER' | 'BARISTA' | 'KITCHEN' | 'TV';
+export type UserRole = 'WAITER' | 'BARISTA' | 'TV';
 
 export interface AppUser {
   id: number;

@@ -23,7 +23,7 @@ midtransRouter.post('/notification', async (request, response) => {
   }
 
   const order = await db.orm.public.Order.first({ orderNumber: notification.order_id });
-  // POS QRIS now creates the database order only after the cashier confirms it.
+  // POS QRIS now creates the database order only after a Waiters account confirms it.
   // A valid notification for a paid intent may arrive before that final step.
   if (!order) {
     response.status(200).json({ received: true, awaitingOrderCreation: true });
@@ -63,9 +63,9 @@ midtransRouter.post('/notification', async (request, response) => {
     if (applied) {
       await writeActivity(null, 'Pembayaran QRIS dikonfirmasi', `${order.orderNumber} · ${order.total}.`, 'payment');
       if (applied.wasCancelled) {
-        await notifyRoles(['CASHIER', 'WAITER'], 'Pembayaran masuk untuk order dibatalkan', `${order.orderNumber} sudah dibayar setelah dibatalkan. Periksa order dan tindak lanjuti pelanggan.`, 'payment');
+        await notifyRoles(['WAITER'], 'Pembayaran masuk untuk order dibatalkan', `${order.orderNumber} sudah dibayar setelah dibatalkan. Periksa order dan tindak lanjuti pelanggan.`, 'payment');
       } else {
-        await notifyRoles(['BARISTA', 'KITCHEN'], 'Pembayaran order diterima', `${order.orderNumber} sudah lunas dan masuk antrean.`, 'order');
+        await notifyRoles(['BARISTA'], 'Pembayaran order diterima', `${order.orderNumber} sudah lunas dan masuk antrean.`, 'order');
       }
     }
   }

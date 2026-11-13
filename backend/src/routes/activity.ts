@@ -4,7 +4,7 @@ import { requireRoles } from '../middleware/auth.js';
 
 export const activityRouter = Router();
 
-activityRouter.get('/', requireRoles('CASHIER', 'WAITER'), async (_request, response) => {
+activityRouter.get('/', requireRoles('WAITER'), async (_request, response) => {
   const [logs, statusChanges, priceChanges] = await Promise.all([
     db.orm.public.ActivityLog.orderBy((log) => log.createdAt.desc()).limit(400).all(),
     db.orm.public.OrderStatusHistory.orderBy((item) => item.createdAt.desc()).limit(300).all(),

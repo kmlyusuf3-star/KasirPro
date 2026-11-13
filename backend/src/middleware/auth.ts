@@ -6,15 +6,11 @@ import { HttpError } from './errors.js';
 
 export const USER_ROLES = [
   'OWNER',
-  'MANAGER',
-  'CASHIER',
   'WAITER',
   'BARISTA',
-  'KITCHEN',
-  'INVENTORY',
   'TV',
 ] as const;
-const SUPPORTED_APP_ROLES = ['CASHIER', 'WAITER', 'BARISTA', 'KITCHEN', 'TV'] as const;
+const SUPPORTED_APP_ROLES = USER_ROLES;
 
 export type UserRole = (typeof USER_ROLES)[number];
 
@@ -140,7 +136,7 @@ export const requireRootOwner: RequestHandler = (_request, response, next) => {
     next(new HttpError(401, 'Silakan login dulu.', 'UNAUTHENTICATED'));
     return;
   }
-  if (!user.isRootOwner || user.role !== 'CASHIER' || user.email.toLowerCase() !== 'kamalorangasik@gmail.com') {
+  if (!user.isRootOwner || user.role !== 'WAITER' || user.email.toLowerCase() !== 'kamalorangasik@gmail.com') {
     next(new HttpError(403, 'Hanya akun Owner tetap yang dapat menyetujui pendaftaran staf.', 'ROOT_OWNER_ONLY'));
     return;
   }

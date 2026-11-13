@@ -29,6 +29,6 @@ export const newStaffSchema = z.object({
   username: z.string().trim().min(3, 'ID akun minimal 3 karakter.').max(40).regex(/^[a-zA-Z0-9._-]+$/),
   email: z.string().trim().email('Format email belum benar.'),
   password: z.string().min(12, 'Password minimal 12 karakter.').max(72),
-  role: z.enum(['CASHIER', 'WAITER', 'BARISTA', 'KITCHEN', 'TV']),
+  role: z.enum(['WAITER', 'BARISTA', 'TV']),
   shift: z.string().trim().min(1).max(40),
 });
