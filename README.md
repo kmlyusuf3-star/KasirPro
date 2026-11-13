@@ -1,65 +1,39 @@
-# CafePro-X
+# KasirPro
 
-CafePro-X adalah versi mandiri POS kafe yang mengambil pola alur order dan hak akses dari PWA JajanBuah. Folder, database, cookie sesi, dan port pengembangan dibuat terpisah agar project CafePro yang sudah ada tetap utuh.
+POS untuk operasional kafe dengan database PostgreSQL lokal. Aplikasi dipakai oleh Cashier/Waiter, Barista/Cook, dan monitor TV. UI menggunakan React, TypeScript, dan Tailwind CSS.
 
 ## Hak akses
 
-| Fitur | Owner | Cashier / Waiters | Barista / Cook | TV Bar / Kitchen |
-|---|---:|---:|---:|---:|
-| Ringkasan, Kanban, dan daftar order | Ya | Ya | Workspace saja | Monitor saja |
-| Input order dan pembayaran | Ya | Ya | Tidak | Tidak |
-| Katalog menu, paket, harga, stok | Ya | Ya | Tidak | Tidak |
-| Laporan dan analitik | Ya | Ya | Tidak | Tidak |
-| Workspace Barista / Cook | Ya | Ya | Layar utama | Tidak |
-| Monitor TV Bar / Kitchen | Ya | Ya | Tidak | Layar utama |
-| Pengguna, persetujuan, role, shift | Ya | Tidak | Tidak | Tidak |
-| Activity log dan audit | Ya | Tidak | Tidak | Tidak |
-| Ubah logo dan branding | Ya | Tidak | Tidak | Tidak |
+| Role | Akses |
+|---|---|
+| Cashier / Waiter | Orders, menu dan harga, pembayaran, riwayat order, laporan, dan audit |
+| Joseph Sterling (`kamalorangasik@gmail.com`) | Hak operasional yang sama dengan Cashier, ditambah persetujuan akun staf |
+| Barista / Cook | Workspace antrean, proses item, checklist ready bersama, dan penyelesaian order |
+| TV Bar / Kitchen | Monitor antrean baca-saja |
 
-Owner pertama yang dibuat saat setup ditandai sebagai Owner utama dan dilindungi dari perubahan akses serta penghapusan. Pendaftaran staf tersedia untuk Cashier, Barista, dan TV; akun berstatus menunggu persetujuan dan tidak dapat login sebelum disetujui Owner.
+Akun Joseph Sterling adalah akun Cashier tetap yang dilindungi. Staf baru mendaftar lalu menunggu persetujuan melalui **Akun Staff & Pengguna**. Akun Google hanya bisa masuk jika emailnya sudah terdaftar dan akun telah disetujui.
 
-## Fitur
+## Pembayaran kasir
 
-- **Order:** dashboard Kanban, pencarian, filter stasiun dan Barista/Cook, penugasan Barista, refresh, pembuatan order, tautan portal pelanggan, manifest CSV, dan cetak melalui dialog browser/PDF.
-- **Alur order:** Order baru → Menunggu pembayaran → On process → Ready to serve → Done/served. Owner dan Cashier dapat mengembalikan order ke tahap awal; pembatalan mengembalikan stok menu.
-- **Pembayaran:** pembayaran tunai/QRIS/kartu/e-wallet dicatat saat checkout di keranjang POS; pembayaran portal pelanggan dapat diverifikasi; tersedia riwayat transaksi, cetak struk thermal 57×50 mm, label, dan tautan WhatsApp.
-- **Portal pelanggan:** buka `/order` untuk memilih menu/paket, jumlah, prioritas, dan catatan; buka `/payment?id=<ID order>` untuk mengirim bukti pembayaran.
-- **Katalog:** menu tunggal dan paket bundling, kategori, harga, gambar, stasiun Bar/Kitchen, stok, aktivasi/nonaktif, ekspor CSV, dan histori harga dengan alasan perubahan.
-- **Workspace Barista / Cook:** antrean order lunas, tombol On process dan Order Ready, ringkasan beban kerja, refresh otomatis, dan permintaan bantuan ke Owner/Cashier.
-- **Monitor TV:** layar baca-saja dengan jam, jumlah order per tahap, beberapa order terbaru, beban stasiun, refresh otomatis, dan tombol layar penuh.
-- **Laporan & audit:** omzet, jumlah order, menu terlaris, status, beban stasiun, order selesai per Barista, ekspor CSV, cetak/PDF, log aktivitas, riwayat order dan harga.
-- **Pengaturan staf:** persetujuan/penolakan, ubah role/shift/status, reset password staf, hapus akun, dan perlindungan Owner utama.
-- **Fitur staf:** notifikasi baca/belum dibaca, profil, foto, ID akun, ganti password, tema terang/gelap, logout, dan instalasi PWA pada browser yang mendukung.
-- **Pemulihan akses Owner:** dari layar login pilih “Lupa password Owner?”, lalu masukkan kunci pemulihan lokal, email baru, dan password baru. Buat kunci acak minimal 32 karakter (PowerShell: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`), simpan sebagai `OWNER_RECOVERY_KEY` di `backend/.env`, lalu restart backend. Kunci ini tidak dikirim lewat email dan jangan dibagikan.
-
-## Stack
-
-- React + Vite + TypeScript, Tailwind CSS v4, komponen UI lokal bergaya shadcn/ui.
-- React Context untuk sesi, Axios untuk REST API, dan Zod untuk validasi.
-- Node.js + Express + TypeScript, JWT dalam cookie HttpOnly, bcrypt untuk hash password, dan middleware role.
-- Prisma ORM 8 + PostgreSQL lokal.
+- **Tunai:** pilih menu, masukkan uang diterima, lihat kembalian, lalu tekan **Buat pesanan**. Order dicatat lunas dan masuk antrean proses.
+- **QRIS:** tekan **Pembayaran QRIS** untuk membuka Midtrans Snap. Setelah status pembayaran terkonfirmasi, tekan **Buat pesanan**. Order baru dicatat lunas dan masuk antrean pada langkah ini.
+- Struk dicetak otomatis setelah order dibuat. Struk berisi dua salinan untuk customer dan staf.
 
 ## Menjalankan secara lokal
 
-1. Buat database PostgreSQL lokal baru bernama `cafepro_x`. Gunakan database terpisah ini agar data CafePro yang lama tidak tersentuh.
-2. Salin `backend/.env.example` menjadi `backend/.env`.
-3. Isi password PostgreSQL, `JWT_SECRET` acak minimal 32 karakter, dan `OWNER_RECOVERY_KEY` acak minimal 32 karakter. Simpan kunci pemulihan secara pribadi; jangan commit atau kirim `backend/.env`.
-4. Dari folder `backend`, jalankan `npm install`, lalu `npm run db:migrate` untuk membuat skema dan mengisi menu awal CafePro-X. Jika database sudah pernah dimigrasikan, jalankan `npm run db:seed` untuk menambah katalog yang belum ada.
-5. Terminal pertama: `cd backend` lalu `npm run dev` (port `3010`).
-6. Terminal kedua: `cd frontend` lalu `npm install` dan `npm run dev` (port `5174`).
-7. Buka `http://127.0.0.1:5174`. Setup pertama meminta pembuatan Owner utama.
+1. Buat database PostgreSQL lokal bernama `kasirpro`.
+2. Salin `backend/.env.example` menjadi `backend/.env`; isi `DATABASE_URL`, `JWT_SECRET`, serta key Midtrans.
+3. Salin `frontend/.env.example` menjadi `frontend/.env`; isi URL API dan Client Key Midtrans.
+4. Untuk Google OAuth, buat OAuth Client ID bertipe Web. Tambahkan origin `http://127.0.0.1:5174` sebagai JavaScript origin, lalu isi Client ID yang sama pada `GOOGLE_CLIENT_ID` di backend dan `VITE_GOOGLE_CLIENT_ID` di frontend.
+5. Dari folder `backend`, jalankan `npm install`, lalu `npm run db:migrate` untuk database kosong atau `npm run db:seed` untuk menambah katalog awal.
+6. Terminal pertama: dari `backend`, jalankan `npm run dev`.
+7. Terminal kedua: dari `frontend`, jalankan `npm install` lalu `npm run dev`.
+8. Buka `http://127.0.0.1:5174`.
 
-Portal pelanggan tersedia pada `http://127.0.0.1:5174/order` dan portal pembayaran pada `http://127.0.0.1:5174/payment`. Untuk menguji instalasi PWA, jalankan build/preview atau gunakan localhost pada browser yang mendukung instalasi.
+Jangan commit atau mengirim file `.env`. Gunakan file `.env.example` sebagai daftar nama konfigurasi tanpa memasukkan key asli.
 
 ## Perintah
 
-Backend: `npm run dev`, `npm run typecheck`, `npm run contract:emit`, `npm run db:plan -- --name <nama>`, `npm run db:migrate`, `npm run db:seed`, `npm run db:verify`.
+Backend: `npm run dev`, `npm run typecheck`, `npm run db:seed`, `npm run db:verify`.
 
 Frontend: `npm run dev`, `npm run build`, `npm run preview`.
-
-## Catatan operasional
-
-- Database dan sesi CafePro-X memakai nama/port sendiri. Jangan arahkan `DATABASE_URL` ke database CafePro lama.
-- Bukti pembayaran dan logo disimpan pada PostgreSQL lokal sebagai gambar terenkode; unggahan dibatasi ukurannya.
-- Pencatatan QRIS/kartu/tunai adalah pencatatan POS lokal, belum terhubung ke payment gateway. Tautan WhatsApp disiapkan di browser dan belum mengirim pesan otomatis.
-- Tampilan offline memakai app shell PWA; data transaksi tetap memerlukan backend dan PostgreSQL yang aktif.

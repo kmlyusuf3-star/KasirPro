@@ -9,7 +9,7 @@ export interface AppUser {
   fullName: string;
   role: UserRole;
   isRootOwner: boolean;
-  approvalStatus: 'ACTIVE' | 'PENDING' | 'REJECTED' | 'DISABLED';
+  approvalStatus: 'ACTIVE' | 'PENDING_EMAIL' | 'PENDING' | 'REJECTED' | 'DISABLED';
   shift: string;
   username: string | null;
   avatarUrl: string | null;
@@ -21,6 +21,7 @@ interface HealthInfo {
   message: string;
   databaseConfigured: boolean;
   authenticationConfigured: boolean;
+  googleOAuthConfigured: boolean;
 }
 
 interface StaffAccountInput {
@@ -39,6 +40,7 @@ interface AuthContextValue {
   health: HealthInfo | null;
   configMessage: string;
   login: (data: { identifier: string; password: string }) => Promise<void>;
+  loginWithGoogle: (credential: string) => Promise<void>;
   registerStaff: (data: StaffAccountInput) => Promise<void>;
   setupStaff: (data: StaffAccountInput) => Promise<void>;
   logout: () => Promise<void>;
@@ -98,9 +100,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setNeedsInitialSetup(false);
   }, []);
 
-  const registerStaff = useCallback(async (data: StaffAccountInput) => {
-    const response = await api.post<{ user: AppUser }>('/auth/register', data);
+  const loginWithGoogle = useCallback(async (credential: string) => {
+    const response = await api.post<{ user: AppUser }>('/auth/google', { credential });
     setUser(response.data.user);
+    setNeedsInitialSetup(false);
+  }, []);
+
+  const registerStaff = useCallback(async (data: StaffAccountInput) => {
+    await api.post<{ message: string; user: AppUser }>('/auth/register', data);
     setNeedsInitialSetup(false);
   }, []);
 
@@ -115,7 +122,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }, []);
 
-  return <AuthContext.Provider value={{ user, isLoading, needsInitialSetup, health, configMessage, login, registerStaff, setupStaff, logout, reloadSetup }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ user, isLoading, needsInitialSetup, health, configMessage, login, loginWithGoogle, registerStaff, setupStaff, logout, reloadSetup }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {

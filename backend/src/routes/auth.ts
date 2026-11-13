@@ -1,5 +1,5 @@
 import { Router, type Response } from 'express';
-import { SignJWT } from 'jose';
+import { createRemoteJWKSet, jwtVerify, SignJWT } from 'jose';
 import { compare, hash } from 'bcryptjs';
 import { z } from 'zod';
 import { db } from '../lib/db.js';
@@ -9,6 +9,10 @@ import { HttpError } from '../middleware/errors.js';
 import { writeActivity } from '../lib/audit.js';
 
 export const authRouter = Router();
+
+const ROOT_OWNER_EMAIL = 'kamalorangasik@gmail.com';
+const ROOT_OWNER_NAME = 'Joseph Sterling';
+const googleJwks = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
 
 const staffSchema = z.object({
   fullName: z.string().trim().min(2, 'Nama minimal 2 huruf.').max(80),
@@ -46,7 +50,7 @@ function setSessionCookie(response: Response, token: string) {
 function safeUser(user: Awaited<ReturnType<typeof db.orm.public.User.create>>) {
   return {
     id: user.id, fullName: user.fullName, email: user.email, role: user.role,
-    isRootOwner: false, approvalStatus: user.approvalStatus, shift: user.shift,
+    isRootOwner: user.isRootOwner, approvalStatus: user.approvalStatus, shift: user.shift,
     username: user.username, avatarUrl: user.avatarUrl, theme: user.theme,
   };
 }
@@ -63,8 +67,8 @@ async function createStaffAccount(input: z.infer<typeof staffSchema>) {
     passwordHash: await hash(input.password, 12),
     role: input.role,
     shift: input.shift,
-    isActive: true,
-    approvalStatus: 'ACTIVE',
+    isActive: false,
+    approvalStatus: 'PENDING',
     isRootOwner: false,
   });
 }
@@ -81,7 +85,20 @@ authRouter.post('/setup-staff', requireJwtSecret, async (request, response) => {
     const input = staffSchema.parse(request.body);
     const existingUsers = await db.orm.public.User.limit(1).all();
     if (existingUsers.length > 0) throw new HttpError(409, 'Akun staf sudah dibuat. Silakan login.', 'INITIAL_ACCOUNT_EXISTS');
-    const user = await createStaffAccount(input);
+    if (input.email !== ROOT_OWNER_EMAIL || input.fullName !== ROOT_OWNER_NAME || input.role !== 'CASHIER') {
+      throw new HttpError(403, 'Setup pertama hanya dapat membuat akun tetap Joseph Sterling dengan role Cashier.', 'ROOT_OWNER_BOOTSTRAP_ONLY');
+    }
+    const user = await db.orm.public.User.create({
+      fullName: ROOT_OWNER_NAME,
+      username: input.username,
+      email: ROOT_OWNER_EMAIL,
+      passwordHash: await hash(input.password, 12),
+      role: 'CASHIER',
+      shift: input.shift,
+      isActive: true,
+      approvalStatus: 'ACTIVE',
+      isRootOwner: true,
+    });
     const token = await createSession(user);
     setSessionCookie(response, token);
     await writeActivity(null, 'Membuat akun staf pertama', user.fullName + ' (' + user.role + ').', 'user');
@@ -98,6 +115,8 @@ authRouter.post('/login', requireJwtSecret, async (request, response) => {
     : await db.orm.public.User.first({ username: input.identifier });
   if (!user || !(await compare(input.password, user.passwordHash))) throw new HttpError(401, 'Email atau password belum cocok.', 'INVALID_CREDENTIALS');
   if (!['CASHIER', 'WAITER', 'BARISTA', 'KITCHEN', 'TV'].includes(user.role)) throw new HttpError(403, 'Role akun ini tidak tersedia di CafePro.', 'ROLE_NOT_SUPPORTED');
+  if (user.approvalStatus === 'PENDING_EMAIL' || user.approvalStatus === 'PENDING') throw new HttpError(403, 'Akun menunggu persetujuan Owner sebelum bisa login.', 'OWNER_APPROVAL_PENDING');
+  if (user.approvalStatus === 'REJECTED') throw new HttpError(403, 'Pendaftaran akun ditolak. Hubungi Owner kafe bila perlu.', 'REGISTRATION_REJECTED');
   if (!user.isActive || user.approvalStatus !== 'ACTIVE') throw new HttpError(403, 'Akun sedang nonaktif.', 'ACCOUNT_DISABLED');
   const token = await createSession(user);
   setSessionCookie(response, token);
@@ -107,10 +126,35 @@ authRouter.post('/login', requireJwtSecret, async (request, response) => {
 authRouter.post('/register', requireJwtSecret, async (request, response) => {
   const input = staffSchema.parse(request.body);
   const user = await createStaffAccount(input);
-  const token = await createSession(user);
-  setSessionCookie(response, token);
-  await writeActivity(null, 'Membuat akun staf', user.fullName + ' mendaftar sebagai ' + user.role + '.', 'user');
-  response.status(201).json({ message: 'Akun staf aktif.', user: safeUser(user) });
+  await writeActivity(null, 'Mendaftar akun staf', user.fullName + ' mendaftar sebagai ' + user.role + '; menunggu persetujuan Owner.', 'user');
+  response.status(201).json({ message: 'Pendaftaran berhasil. Akun menunggu persetujuan Owner sebelum bisa login.', user: safeUser(user) });
+});
+
+authRouter.post('/google', requireJwtSecret, async (request, response) => {
+  if (!env.GOOGLE_CLIENT_ID) throw new HttpError(503, 'Google OAuth belum dikonfigurasi. Isi GOOGLE_CLIENT_ID di backend/.env.', 'GOOGLE_OAUTH_NOT_CONFIGURED');
+  const { credential } = z.object({ credential: z.string().min(20).max(5000) }).parse(request.body);
+  let email: string;
+  let emailVerified: boolean;
+  try {
+    const { payload } = await jwtVerify(credential, googleJwks, {
+      issuer: ['accounts.google.com', 'https://accounts.google.com'],
+      audience: env.GOOGLE_CLIENT_ID,
+      algorithms: ['RS256'],
+    });
+    email = typeof payload.email === 'string' ? payload.email.toLowerCase() : '';
+    emailVerified = payload.email_verified === true || payload.email_verified === 'true';
+  } catch {
+    throw new HttpError(401, 'Token Google tidak valid. Silakan coba login kembali.', 'INVALID_GOOGLE_CREDENTIAL');
+  }
+  if (!email || !emailVerified) throw new HttpError(401, 'Google belum memverifikasi email akun ini.', 'GOOGLE_EMAIL_UNVERIFIED');
+  const user = await db.orm.public.User.first({ email });
+  if (!user) throw new HttpError(403, 'Email Google ini belum terdaftar. Daftar sebagai staf terlebih dahulu.', 'GOOGLE_ACCOUNT_NOT_REGISTERED');
+  if (user.approvalStatus === 'PENDING_EMAIL' || user.approvalStatus === 'PENDING') throw new HttpError(403, 'Akun menunggu persetujuan Owner sebelum bisa login.', 'OWNER_APPROVAL_PENDING');
+  if (!user.isActive || user.approvalStatus !== 'ACTIVE') throw new HttpError(403, 'Akun sedang nonaktif.', 'ACCOUNT_DISABLED');
+  if (!['CASHIER', 'WAITER', 'BARISTA', 'KITCHEN', 'TV'].includes(user.role)) throw new HttpError(403, 'Role akun ini tidak tersedia di CafePro.', 'ROLE_NOT_SUPPORTED');
+  const session = await createSession(user);
+  setSessionCookie(response, session);
+  response.json({ message: 'Login Google berhasil.', user: safeUser(user) });
 });
 
 authRouter.post('/logout', (_request, response) => {

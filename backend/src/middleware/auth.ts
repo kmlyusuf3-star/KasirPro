@@ -133,3 +133,16 @@ export function requireRoles(...allowedRoles: UserRole[]): RequestHandler {
     next();
   };
 }
+
+export const requireRootOwner: RequestHandler = (_request, response, next) => {
+  const user = (response.locals as RequestLocals).user;
+  if (!user) {
+    next(new HttpError(401, 'Silakan login dulu.', 'UNAUTHENTICATED'));
+    return;
+  }
+  if (!user.isRootOwner || user.role !== 'CASHIER' || user.email.toLowerCase() !== 'kamalorangasik@gmail.com') {
+    next(new HttpError(403, 'Hanya akun Owner tetap yang dapat menyetujui pendaftaran staf.', 'ROOT_OWNER_ONLY'));
+    return;
+  }
+  next();
+};

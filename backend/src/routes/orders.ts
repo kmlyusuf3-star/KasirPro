@@ -1,6 +1,9 @@
 import { Router } from 'express';
+import { createHash, randomInt } from 'node:crypto';
+import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
 import { db } from '../lib/db.js';
+import { env } from '../config/env.js';
 import { getSessionUser, requireRoles } from '../middleware/auth.js';
 import { HttpError } from '../middleware/errors.js';
 import { notifyRoles, writeActivity } from '../lib/audit.js';
@@ -8,17 +11,13 @@ import { createQrisSnapToken, getMidtransTransactionStatus } from '../lib/midtra
 
 export const ordersRouter = Router();
 
-const orderInputSchema = z.object({
+const orderDetailsSchema = z.object({
   channel: z.enum(['DINE_IN', 'TAKEAWAY']),
   customerName: z.string().trim().max(80).optional().default(''),
   customerPhone: z.string().trim().max(30).optional().default(''),
   customerAddress: z.string().trim().max(240).optional().default(''),
   note: z.string().trim().max(300).optional().default(''),
   priority: z.enum(['NORMAL', 'URGENT']).default('NORMAL'),
-  payment: z.union([
-    z.object({ method: z.literal('CASH'), receivedAmount: z.coerce.number().int().positive() }),
-    z.object({ method: z.literal('QRIS') }),
-  ]).optional(),
   items: z.array(z.object({
     menuItemId: z.coerce.number().int().positive(),
     quantity: z.coerce.number().int().min(1).max(50),
@@ -26,11 +25,84 @@ const orderInputSchema = z.object({
   })).min(1, 'Pesanan harus berisi setidaknya satu menu.'),
 });
 
+const orderInputSchema = orderDetailsSchema.extend({
+  payment: z.union([
+    z.object({ method: z.literal('CASH'), receivedAmount: z.coerce.number().int().positive() }),
+    z.object({ method: z.literal('QRIS'), paymentOrderId: z.string().min(5).max(80), intentToken: z.string().min(20).max(5000) }),
+  ]).optional(),
+});
+
 function newOrderNumber(): string {
   const date = new Date();
   const dateCode = [date.getFullYear().toString().slice(-2), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('');
-  const randomCode = Math.floor(1000 + Math.random() * 9000);
+  const randomCode = randomInt(100000, 1000000);
   return `A${dateCode}-${randomCode}`;
+}
+
+async function priceOrder(details: z.infer<typeof orderDetailsSchema>) {
+  const menuIds = [...new Set(details.items.map((item) => item.menuItemId))];
+  const menus = await db.orm.public.MenuItem.where((menu) => menu.id.in(menuIds)).all();
+  const menusById = new Map(menus.map((menu) => [menu.id, menu]));
+  if (details.items.some((item) => !menusById.get(item.menuItemId)?.isAvailable)) {
+    throw new HttpError(400, 'Ada menu yang sudah habis atau tidak tersedia.', 'MENU_UNAVAILABLE');
+  }
+  const requestedQuantities = new Map<number, number>();
+  for (const item of details.items) requestedQuantities.set(item.menuItemId, (requestedQuantities.get(item.menuItemId) ?? 0) + item.quantity);
+  for (const [menuId, quantity] of requestedQuantities) {
+    const menu = menusById.get(menuId);
+    if (menu?.stockQuantity !== null && menu?.stockQuantity !== undefined && quantity > menu.stockQuantity) {
+      throw new HttpError(409, `Stok ${menu.name} tidak mencukupi. Sisa ${menu.stockQuantity} ${menu.unitLabel}.`, 'STOCK_INSUFFICIENT');
+    }
+  }
+  const items = details.items.map((item) => {
+    const menu = menusById.get(item.menuItemId);
+    if (!menu) throw new HttpError(404, 'Salah satu menu tidak ditemukan.', 'MENU_NOT_FOUND');
+    return {
+      menuItemId: menu.id,
+      menuName: menu.name,
+      quantity: item.quantity,
+      unitPrice: menu.price,
+      lineTotal: menu.price * item.quantity,
+      note: item.note || null,
+      station: menu.station,
+      status: 'WAITING' as const,
+    };
+  });
+  const subtotal = items.reduce((sum, item) => sum + item.lineTotal, 0);
+  return { menusById, requestedQuantities, items, subtotal, total: subtotal };
+}
+
+function digestOrder(details: z.infer<typeof orderDetailsSchema>) {
+  return createHash('sha256').update(JSON.stringify(details)).digest('hex');
+}
+
+async function verifyQrisIntent(intentToken: string, paymentOrderId: string, total: number, userId: number, details?: z.infer<typeof orderDetailsSchema>) {
+  let payload;
+  try {
+    ({ payload } = await jwtVerify(intentToken, new TextEncoder().encode(env.JWT_SECRET ?? ''), {
+      algorithms: ['HS256'],
+      audience: 'kasirpro-qris-order',
+    }));
+  } catch {
+    throw new HttpError(400, 'Sesi pembayaran QRIS tidak valid atau sudah kedaluwarsa. Buat tagihan baru.', 'INVALID_QRIS_INTENT');
+  }
+  if (payload.purpose !== 'qris-order-intent' || payload.sub !== String(userId) || payload.orderNumber !== paymentOrderId || payload.total !== total || (details && payload.digest !== digestOrder(details))) {
+    throw new HttpError(409, 'Detail pesanan berubah setelah pembayaran QRIS. Periksa keranjang dan buat ulang tagihan.', 'QRIS_INTENT_MISMATCH');
+  }
+}
+
+async function getPaidQrisStatus(paymentOrderId: string, total: number) {
+  const status = await getMidtransTransactionStatus(paymentOrderId);
+  if (Number(status.statusCode) !== 200 || Number(status.grossAmount) !== total) {
+    throw new HttpError(409, 'Status Midtrans belum cocok dengan total pembayaran pesanan.', 'MIDTRANS_AMOUNT_MISMATCH');
+  }
+  const paid = status.transactionStatus === 'settlement'
+    || (status.transactionStatus === 'capture' && status.fraudStatus === 'accept');
+  if (!paid) return { paid: false, status };
+  if (status.paymentType.toLowerCase() !== 'qris') {
+    throw new HttpError(409, 'Transaksi Midtrans ini bukan pembayaran QRIS.', 'MIDTRANS_PAYMENT_TYPE_MISMATCH');
+  }
+  return { paid: true, status };
 }
 
 ordersRouter.get('/queue', requireRoles('BARISTA', 'KITCHEN'), async (_request, response) => {
@@ -95,62 +167,72 @@ ordersRouter.get('/', requireRoles('CASHIER', 'WAITER'), async (_request, respon
   response.json({ data: orders });
 });
 
+ordersRouter.post('/qris-payment', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+  const details = orderDetailsSchema.parse(request.body);
+  const currentUser = getSessionUser(response);
+  const priced = await priceOrder(details);
+  const paymentOrderId = newOrderNumber();
+  const payment = await createQrisSnapToken({
+    orderId: paymentOrderId,
+    total: priced.total,
+    items: priced.items.map((item) => ({ id: item.menuItemId, name: item.menuName, price: item.unitPrice, quantity: item.quantity })),
+    customerName: details.customerName,
+    customerPhone: details.customerPhone,
+  });
+  const intentToken = await new SignJWT({
+    purpose: 'qris-order-intent',
+    orderNumber: paymentOrderId,
+    total: priced.total,
+    digest: digestOrder(details),
+  })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setAudience('kasirpro-qris-order')
+    .setSubject(String(currentUser.id))
+    .setIssuedAt()
+    .setExpirationTime('1h')
+    .sign(new TextEncoder().encode(env.JWT_SECRET ?? ''));
+  response.status(201).json({
+    message: 'Tagihan QRIS siap dibayar. Order akan tercatat setelah pembayaran dikonfirmasi dan tombol Buat pesanan ditekan.',
+    payment: { provider: 'MIDTRANS', paymentOrderId, total: priced.total, intentToken, ...payment },
+  });
+});
+
+ordersRouter.post('/qris-payment/verify', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
+  const input = z.object({ paymentOrderId: z.string().min(5).max(80), total: z.coerce.number().int().positive(), intentToken: z.string().min(20).max(5000) }).parse(request.body);
+  const currentUser = getSessionUser(response);
+  await verifyQrisIntent(input.intentToken, input.paymentOrderId, input.total, currentUser.id);
+  const status = await getMidtransTransactionStatus(input.paymentOrderId);
+  if (Number(status.statusCode) !== 200 || Number(status.grossAmount) !== input.total) throw new HttpError(409, 'Status Midtrans belum cocok dengan total tagihan.', 'MIDTRANS_AMOUNT_MISMATCH');
+  const paid = (status.transactionStatus === 'settlement' || (status.transactionStatus === 'capture' && status.fraudStatus === 'accept')) && status.paymentType.toLowerCase() === 'qris';
+  response.json({ paymentConfirmed: paid, message: paid ? 'Pembayaran QRIS sudah dikonfirmasi.' : 'Pembayaran QRIS belum terkonfirmasi.', transactionStatus: status.transactionStatus });
+});
+
 ordersRouter.post('/', requireRoles('CASHIER', 'WAITER'), async (request, response) => {
   const input = orderInputSchema.parse(request.body);
   const currentUser = getSessionUser(response);
-
-  const menuIds = [...new Set(input.items.map((item) => item.menuItemId))];
-  const menus = await db.orm.public.MenuItem.where((menu) => menu.id.in(menuIds)).all();
-  const menusById = new Map(menus.map((menu) => [menu.id, menu]));
-  const unavailable = input.items.find((item) => !menusById.get(item.menuItemId)?.isAvailable);
-  if (unavailable) {
-    throw new HttpError(400, 'Ada menu yang sudah habis atau tidak tersedia.', 'MENU_UNAVAILABLE');
-  }
-  const requestedQuantities = new Map<number, number>();
-  for (const item of input.items) requestedQuantities.set(item.menuItemId, (requestedQuantities.get(item.menuItemId) ?? 0) + item.quantity);
-  for (const [menuId, quantity] of requestedQuantities) {
-    const menu = menusById.get(menuId);
-    if (menu?.stockQuantity !== null && menu?.stockQuantity !== undefined && quantity > menu.stockQuantity) throw new HttpError(409, `Stok ${menu.name} tidak mencukupi. Sisa ${menu.stockQuantity} ${menu.unitLabel}.`, 'STOCK_INSUFFICIENT');
-  }
-
-  const orderItems = input.items.map((item) => {
-    const menu = menusById.get(item.menuItemId);
-    if (!menu) throw new HttpError(404, 'Salah satu menu tidak ditemukan.', 'MENU_NOT_FOUND');
-    return {
-      menuItemId: menu.id,
-      menuName: menu.name,
-      quantity: item.quantity,
-      unitPrice: menu.price,
-      lineTotal: menu.price * item.quantity,
-      note: item.note || null,
-      station: menu.station,
-      status: 'WAITING' as const,
-    };
-  });
-  const subtotal = orderItems.reduce((sum, item) => sum + item.lineTotal, 0);
-  const total = subtotal;
-  if (input.payment?.method === 'CASH' && input.payment.receivedAmount < total) {
+  if (!input.payment) throw new HttpError(400, 'Pilih metode pembayaran sebelum membuat pesanan.', 'PAYMENT_METHOD_REQUIRED');
+  const details = orderDetailsSchema.parse(input);
+  const priced = await priceOrder(details);
+  const { items: orderItems, menusById, requestedQuantities, subtotal, total } = priced;
+  if (input.payment.method === 'CASH' && input.payment.receivedAmount < total) {
     throw new HttpError(400, 'Uang tunai yang diterima harus sama dengan atau lebih besar dari total pesanan.', 'CASH_PAYMENT_INSUFFICIENT');
   }
-  const orderNumber = newOrderNumber();
-  const qrisPayment = input.payment?.method === 'QRIS'
-    ? await createQrisSnapToken({
-      orderId: orderNumber,
-      total,
-      items: orderItems.map((item) => ({ id: item.menuItemId, name: item.menuName, price: item.unitPrice, quantity: item.quantity })),
-      customerName: input.customerName,
-      customerPhone: input.customerPhone,
-    })
-    : null;
-  const paymentStatus = input.payment?.method === 'CASH' ? 'PAID' : 'UNPAID';
-  const initialStatus = input.payment?.method === 'CASH' ? 'WAITING' : input.payment?.method === 'QRIS' ? 'WAITING_PAYMENT' : 'NEW';
+
+  let orderNumber = newOrderNumber();
+  if (input.payment.method === 'QRIS') {
+    orderNumber = input.payment.paymentOrderId;
+    await verifyQrisIntent(input.payment.intentToken, orderNumber, total, currentUser.id, details);
+    const verified = await getPaidQrisStatus(orderNumber, total);
+    if (!verified.paid) throw new HttpError(409, 'Pembayaran QRIS belum dikonfirmasi Midtrans. Pesanan belum dibuat.', 'PAYMENT_NOT_CONFIRMED');
+    if (await db.orm.public.Order.first({ orderNumber })) throw new HttpError(409, 'Pembayaran ini sudah digunakan untuk membuat pesanan.', 'QRIS_ORDER_ALREADY_CREATED');
+  }
 
   const created = await db.transaction(async (transaction) => {
     const order = await transaction.orm.public.Order.create({
       orderNumber,
       channel: input.channel,
-      status: initialStatus,
-      paymentStatus,
+      status: 'WAITING',
+      paymentStatus: 'PAID',
       customerName: input.customerName || null,
       customerPhone: input.customerPhone || null,
       customerAddress: input.customerAddress || null,
@@ -162,41 +244,24 @@ ordersRouter.post('/', requireRoles('CASHIER', 'WAITER'), async (request, respon
       total,
       createdById: currentUser.id,
     });
-
-    await transaction.orm.public.OrderItem.createAll(
-      orderItems.map((item) => ({ ...item, orderId: order.id })),
-    );
-    if (input.payment?.method === 'CASH') {
-      await transaction.orm.public.Payment.create({
-        orderId: order.id,
-        method: 'CASH',
-        amount: total,
-      });
-    }
+    await transaction.orm.public.OrderItem.createAll(orderItems.map((item) => ({ ...item, orderId: order.id })));
+    await transaction.orm.public.Payment.create({ orderId: order.id, method: input.payment!.method, amount: total });
     for (const [menuId, quantity] of requestedQuantities) {
       const menu = menusById.get(menuId);
       if (menu?.stockQuantity !== null && menu?.stockQuantity !== undefined) await transaction.orm.public.MenuItem.where({ id: menuId }).update({ stockQuantity: menu.stockQuantity - quantity });
     }
     await transaction.orm.public.OrderStatusHistory.create({
       orderId: order.id,
-      status: initialStatus,
+      status: 'WAITING',
       actorName: currentUser.fullName,
-      note: paymentStatus === 'PAID' ? 'Pesanan dibuat dan dibayar tunai dari kasir.' : qrisPayment ? 'Menunggu konfirmasi pembayaran QRIS Midtrans.' : 'Pesanan dibuat.',
+      note: input.payment!.method === 'QRIS' ? 'Pembayaran QRIS terkonfirmasi; order dibuat dan masuk antrean proses.' : 'Pembayaran tunai diterima; order dibuat dan masuk antrean proses.',
     });
-
     return order;
   });
 
-  await writeActivity(currentUser, qrisPayment ? 'Membuat tagihan QRIS' : input.payment ? 'Membuat pesanan dan mencatat pembayaran' : 'Membuat pesanan', created.orderNumber + ' · ' + orderItems.length + ' item.', qrisPayment ? 'payment' : 'order');
-  if (paymentStatus === 'PAID') {
-    await notifyRoles(['BARISTA', 'KITCHEN'], 'Pesanan baru', `${created.orderNumber} siap masuk antrean.`, 'order');
-  }
-
-  response.status(201).json({
-    message: qrisPayment ? 'Tagihan QRIS berhasil dibuat. Pesanan menunggu pembayaran.' : 'Pesanan berhasil dibuat.',
-    data: created,
-    ...(qrisPayment ? { payment: { provider: 'MIDTRANS', ...qrisPayment } } : {}),
-  });
+  await writeActivity(currentUser, 'Membuat pesanan dan mencatat pembayaran', `${created.orderNumber} · ${orderItems.length} item · ${input.payment.method}.`, 'order');
+  await notifyRoles(['BARISTA', 'KITCHEN'], 'Pesanan baru', `${created.orderNumber} lunas dan siap masuk antrean proses.`, 'order');
+  response.status(201).json({ message: 'Pesanan berhasil dibuat, lunas, dan siap diproses.', data: created });
 });
 
 ordersRouter.post('/:id/sync-midtrans', requireRoles('CASHIER', 'WAITER'), async (request, response) => {

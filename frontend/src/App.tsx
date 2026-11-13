@@ -3,6 +3,7 @@ import {
   ChefHat, Coffee, LogOut, Menu as MenuIcon, MonitorPlay, ReceiptText,
   ShoppingCart, X,
 } from 'lucide-react';
+import { UsersRound } from 'lucide-react';
 import { AuthProvider, useAuth, type UserRole } from '@/contexts/AuthContext';
 import { AuthScreen } from '@/components/AuthScreen';
 import { NotificationBell } from '@/components/NotificationBell';
@@ -16,12 +17,14 @@ import { BaristaWorkspacePage } from '@/pages/BaristaWorkspacePage';
 import { TvMonitorPage } from '@/pages/TvMonitorPage';
 import { OperationsPage } from '@/pages/OperationsPage';
 import { CustomerPortal } from '@/pages/CustomerPortal';
+import { StaffApprovalsPage } from '@/pages/StaffApprovalsPage';
 
-type PageId = 'pos' | 'menus' | 'barista' | 'tv' | 'operations';
-const navigation: { id: PageId; label: string; icon: typeof ShoppingCart; roles: UserRole[] }[] = [
+type PageId = 'pos' | 'menus' | 'barista' | 'tv' | 'operations' | 'staff';
+const navigation: { id: PageId; label: string; icon: typeof ShoppingCart; roles: UserRole[]; rootOnly?: boolean }[] = [
   { id: 'pos', label: 'Orders', icon: ShoppingCart, roles: ['CASHIER', 'WAITER'] },
   { id: 'menus', label: 'Menu & Harga', icon: Coffee, roles: ['CASHIER', 'WAITER'] },
   { id: 'operations', label: 'Riwayat & Laporan', icon: ReceiptText, roles: ['CASHIER', 'WAITER'] },
+  { id: 'staff', label: 'Akun Staff & Pengguna', icon: UsersRound, roles: ['CASHIER'], rootOnly: true },
   { id: 'barista', label: 'Workspace Bar / Cook', icon: ChefHat, roles: ['BARISTA', 'KITCHEN'] },
   { id: 'tv', label: 'Monitor TV', icon: MonitorPlay, roles: ['TV'] },
 ];
@@ -62,9 +65,10 @@ function AppContent() {
   if (isLoading) return <div className="grid min-h-screen place-items-center bg-[#171513] text-sm text-[#bcb2a6]">Nyambung ke CafePro…</div>;
   if (!user) return <AuthScreen />;
 
-  const visibleNavigation = navigation.filter((item) => item.roles.includes(user.role));
+  const visibleNavigation = navigation.filter((item) => item.roles.includes(user.role) && (!item.rootOnly || user.isRootOwner));
   const activeNavigation = visibleNavigation.find((item) => item.id === activePage) ?? visibleNavigation[0];
   const pageTitle = activeNavigation?.label ?? 'Orders';
+  const isRootOwner = user.isRootOwner;
 
   function renderPage() {
     switch (activePage) {
@@ -73,6 +77,7 @@ function AppContent() {
       case 'barista': return <BaristaWorkspacePage />;
       case 'tv': return <TvMonitorPage />;
       case 'operations': return <OperationsPage refreshKey={refreshKey} onChanged={refreshData} appName="CafePro" />;
+      case 'staff': return isRootOwner ? <StaffApprovalsPage /> : <PosPage onChanged={refreshData} appName="CafePro" />;
     }
   }
 

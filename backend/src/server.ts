@@ -34,6 +34,7 @@ app.get('/api/health', (_request, response) => {
       : 'Backend Cafe POS aktif; database menunggu konfigurasi.',
     databaseConfigured: isDatabaseConfigured(),
     authenticationConfigured: isJwtConfigured(),
+    googleOAuthConfigured: Boolean(env.GOOGLE_CLIENT_ID),
   });
 });
 

@@ -7,6 +7,7 @@ const environmentSchema = z.object({
   OWNER_RECOVERY_KEY: z.string().optional(),
   MIDTRANS_SERVER_KEY: z.string().trim().default(''),
   MIDTRANS_IS_PRODUCTION: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
+  GOOGLE_CLIENT_ID: z.string().trim().default(''),
   CLIENT_ORIGIN: z.string().url().default('http://127.0.0.1:5174'),
   PORT: z.coerce.number().int().positive().default(3010),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -45,3 +46,4 @@ export function isJwtConfigured(): boolean {
 export function isMidtransConfigured(): boolean {
   return Boolean(env.MIDTRANS_SERVER_KEY.trim());
 }
+

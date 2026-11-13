@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Minus, Printer, Plus, Search, ShoppingCart, Trash2, Utensils, X } from 'lucide-react';
 import { z } from 'zod';
 import { api, getApiErrorMessage } from '@/lib/api';
@@ -43,12 +43,8 @@ export function PosPage({ onChanged, appName = 'CafePro' }: { onChanged: () => v
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [isSending, setIsSending] = useState(false);
-  const [checkoutView, setCheckoutView] = useState<'menu' | 'cart'>('menu');
-  const [pendingQrisOrders, setPendingQrisOrders] = useState<{ id: number; orderNumber: string }[]>([]);
-  const [qrisRedirectUrl, setQrisRedirectUrl] = useState<string | null>(null);
-  const receiptWindows = useRef(new Map<number, Window | null>());
-  const checkingQris = useRef(new Set<number>());
-  const printedQris = useRef(new Set<number>());
+  const [paymentIntent, setPaymentIntent] = useState<{ paymentOrderId: string; total: number; intentToken: string; token: string; redirectUrl: string; fingerprint: string } | null>(null);
+  const [qrisPaid, setQrisPaid] = useState(false);
 
   async function loadOptions() {
     const menuResponse = await api.get<{ data: MenuItem[] }>('/menus');
@@ -57,43 +53,15 @@ export function PosPage({ onChanged, appName = 'CafePro' }: { onChanged: () => v
 
   useEffect(() => { loadOptions().catch((reason: unknown) => setError(getApiErrorMessage(reason, 'Data kasir belum bisa dimuat.'))); }, []);
 
-  useEffect(() => {
-    if (!pendingQrisOrders.length) return;
-    const timer = window.setInterval(() => {
-      for (const pending of pendingQrisOrders) {
-        if (checkingQris.current.has(pending.id)) continue;
-        checkingQris.current.add(pending.id);
-        void api.get<{ data: CafeOrder }>('/orders/' + pending.id).then((response) => {
-          const order = response.data.data;
-          if (order.paymentStatus === 'PAID' && !printedQris.current.has(order.id)) {
-            printedQris.current.add(order.id);
-            setLastOrder(order);
-            setLastCashReceived(null);
-            setQrisRedirectUrl(null);
-            setMessage('Pembayaran QRIS ' + order.orderNumber + ' terkonfirmasi. Struk dikirim ke cetak.');
-            const printWindow = receiptWindows.current.get(order.id);
-            receiptWindows.current.delete(order.id);
-            if (!printOrderReceipt(order, appName, { printWindow: printWindow ?? undefined })) {
-              setError('Pembayaran berhasil, tetapi jendela cetak tidak tersedia. Cetak ulang dari Riwayat & Laporan.');
-            }
-            setPendingQrisOrders((current) => current.filter((item) => item.id !== order.id));
-            onChanged();
-          } else if (order.status === 'CANCELLED') {
-            receiptWindows.current.get(order.id)?.close();
-            receiptWindows.current.delete(order.id);
-            setPendingQrisOrders((current) => current.filter((item) => item.id !== order.id));
-            setMessage('Order ' + order.orderNumber + ' dibatalkan sebelum pembayaran terkonfirmasi.');
-          }
-        }).catch(() => undefined).finally(() => checkingQris.current.delete(pending.id));
-      }
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [pendingQrisOrders, appName, onChanged]);
-
   const categories = ['Semua', ...new Set(menus.filter((menu) => menu.isAvailable).map((menu) => menu.category?.name ?? 'Lainnya'))];
   const filteredMenus = useMemo(() => menus.filter((menu) => menu.isAvailable && (activeCategory === 'Semua' || menu.category?.name === activeCategory) && menu.name.toLowerCase().includes(query.toLowerCase())), [menus, activeCategory, query]);
   const subtotal = cart.reduce((sum, line) => sum + line.menu.price * line.quantity, 0);
   useEffect(() => { setCashReceived(subtotal ? String(subtotal) : ''); }, [subtotal]);
+  const orderFingerprint = JSON.stringify({
+    channel, customerName, customerPhone, customerAddress, note: orderNote, priority,
+    items: cart.map((line) => ({ menuItemId: line.menu.id, quantity: line.quantity, note: line.note })),
+  });
+  const qrisIntentMatches = Boolean(paymentIntent && paymentIntent.fingerprint === orderFingerprint);
 
   function addToCart(menu: MenuItem) {
     setCart((current) => {
@@ -107,10 +75,7 @@ export function PosPage({ onChanged, appName = 'CafePro' }: { onChanged: () => v
     setCart((current) => current.map((line) => line.menu.id === menuId ? { ...line, quantity: line.quantity + amount } : line).filter((line) => line.quantity > 0));
   }
 
-  async function submitOrder() {
-    setError('');
-    setMessage('');
-    setLastOrder(null);
+  function validateDetails() {
     const result = orderFormSchema.safeParse({
       channel,
       customerPhone,
@@ -118,10 +83,80 @@ export function PosPage({ onChanged, appName = 'CafePro' }: { onChanged: () => v
       priority,
       items: cart.map((line) => ({ menuItemId: line.menu.id, quantity: line.quantity, note: line.note })),
     });
-    if (!result.success) { setError(result.error.issues[0]?.message ?? 'Pesanan belum lengkap.'); return; }
-    const tendered = paymentMethod === 'CASH' ? Number(cashReceived) : subtotal;
+    if (!result.success) {
+      setError(result.error.issues[0]?.message ?? 'Pesanan belum lengkap.');
+      return null;
+    }
+    return { ...result.data, customerName, note: orderNote };
+  }
+
+  async function verifyQrisPayment(intent: NonNullable<typeof paymentIntent>, waitForMidtrans = false) {
+    setError('');
+    if (!paymentIntent) { setError('Tagihan QRIS tidak ditemukan.'); return; }
+    setIsSending(true);
+    try {
+      for (let attempt = 0; attempt < (waitForMidtrans ? 5 : 1); attempt += 1) {
+        const response = await api.post<{ paymentConfirmed: boolean; message: string }>('/orders/qris-payment/verify', {
+          paymentOrderId: intent.paymentOrderId,
+          total: intent.total,
+          intentToken: intent.intentToken,
+        });
+        setQrisPaid(response.data.paymentConfirmed);
+        setMessage(response.data.message);
+        if (response.data.paymentConfirmed || attempt === 4 || !waitForMidtrans) break;
+        await new Promise((resolve) => window.setTimeout(resolve, 1200));
+      }
+    } catch (reason) {
+      setError(getApiErrorMessage(reason, 'Status pembayaran belum bisa diperiksa.'));
+    } finally {
+      setIsSending(false);
+    }
+  }
+
+  async function openQris(intent: NonNullable<typeof paymentIntent>) {
+    try {
+      const snap = await loadMidtransSnap();
+      snap.pay(intent.token, {
+        onSuccess: () => { setMessage('Pembayaran diterima Snap. Memastikan status transaksi di Midtrans…'); void verifyQrisPayment(intent, true); },
+        onPending: () => setMessage('QRIS tampil. Selesaikan pembayaran lalu periksa statusnya.'),
+        onError: () => setError('Pembayaran QRIS belum berhasil. Kamu bisa mencoba kembali.'),
+        onClose: () => { setMessage('Pembayaran ditutup. Memeriksa status Midtrans…'); void verifyQrisPayment(intent); },
+      });
+    } catch (reason) {
+      setError(getApiErrorMessage(reason, 'Snap.js gagal dimuat. Buka tautan pembayaran QRIS.'));
+    }
+  }
+
+  async function startQrisPayment() {
+    setError('');
+    setMessage('');
+    const details = validateDetails();
+    if (!details) return;
+    if (!import.meta.env.VITE_MIDTRANS_CLIENT_KEY?.trim()) { setError('Isi VITE_MIDTRANS_CLIENT_KEY di frontend/.env sebelum memakai QRIS.'); return; }
+    setIsSending(true);
+    try {
+      const response = await api.post<{ payment: { paymentOrderId: string; total: number; intentToken: string; token: string; redirectUrl: string } }>('/orders/qris-payment', details);
+      const intent = { ...response.data.payment, fingerprint: orderFingerprint };
+      setPaymentIntent(intent);
+      setQrisPaid(false);
+      setMessage(`Tagihan ${intent.paymentOrderId} sebesar ${rupiah(intent.total)} dibuat. Setelah lunas, tekan Buat pesanan.`);
+      await openQris(intent);
+    } catch (reason) {
+      setError(getApiErrorMessage(reason, 'Tagihan QRIS belum berhasil dibuat.'));
+    } finally {
+      setIsSending(false);
+    }
+  }
+
+  async function submitOrder() {
+    setError('');
+    setMessage('');
+    setLastOrder(null);
+    const details = validateDetails();
+    if (!details) return;
+    const tendered = Number(cashReceived);
     if (paymentMethod === 'CASH' && (!Number.isSafeInteger(tendered) || tendered < subtotal)) { setError('Nominal tunai harus sama dengan atau lebih besar dari total.'); return; }
-    if (paymentMethod === 'QRIS' && !import.meta.env.VITE_MIDTRANS_CLIENT_KEY?.trim()) { setError('Isi VITE_MIDTRANS_CLIENT_KEY di frontend/.env sebelum memakai QRIS.'); return; }
+    if (paymentMethod === 'QRIS' && (!paymentIntent || !qrisPaid || !qrisIntentMatches)) { setError('Selesaikan pembayaran QRIS dan pastikan detail keranjang tetap sama sebelum membuat pesanan.'); return; }
 
     const printWindow = window.open('', '_blank', 'width=360,height=680');
     if (printWindow) {
@@ -130,17 +165,10 @@ export function PosPage({ onChanged, appName = 'CafePro' }: { onChanged: () => v
     }
     setIsSending(true);
     try {
-      const response = await api.post<{
-        data: { id: number; orderNumber: string };
-        payment?: { provider: 'MIDTRANS'; token: string; redirectUrl: string };
-      }>('/orders', {
-        ...result.data,
-        customerName,
-        note: orderNote,
-        payment: paymentMethod === 'CASH'
-          ? { method: 'CASH', receivedAmount: tendered }
-          : { method: 'QRIS' },
-      });
+      const payment = paymentMethod === 'CASH'
+        ? { method: 'CASH' as const, receivedAmount: tendered }
+        : { method: 'QRIS' as const, paymentOrderId: paymentIntent!.paymentOrderId, intentToken: paymentIntent!.intentToken };
+      const response = await api.post<{ data: { id: number; orderNumber: string } }>('/orders', { ...details, payment });
       const created = response.data.data;
       setCart([]);
       setCustomerName('');
@@ -148,44 +176,23 @@ export function PosPage({ onChanged, appName = 'CafePro' }: { onChanged: () => v
       setCustomerAddress('');
       setOrderNote('');
       setPriority('NORMAL');
+      setPaymentIntent(null);
+      setQrisPaid(false);
       onChanged();
       void loadOptions().catch(() => undefined);
-      if (paymentMethod === 'QRIS') {
-        const payment = response.data.payment;
-        if (!payment) throw new Error('Token pembayaran QRIS tidak diterima dari backend.');
-        receiptWindows.current.set(created.id, printWindow);
-        setPendingQrisOrders((current) => [...current, { id: created.id, orderNumber: created.orderNumber }]);
-        setMessage('Tagihan QRIS ' + created.orderNumber + ' sedang dibuka. Order masuk antrean setelah pembayaran terkonfirmasi.');
-        try {
-          const snap = await loadMidtransSnap();
-          snap.pay(payment.token, {
-            onSuccess: () => setMessage('Pembayaran QRIS terdeteksi. Menunggu konfirmasi Midtrans untuk mencetak struk…'),
-            onPending: () => setMessage('Tagihan QRIS tampil. Menunggu pembayaran customer; struk tercetak otomatis setelah terkonfirmasi.'),
-            onError: () => setError('Pembayaran QRIS belum berhasil. Order masih menunggu pembayaran.'),
-            onClose: () => setMessage('Jendela QRIS ditutup. Status pembayaran tetap dipantau.'),
-          });
-        } catch (reason) {
-          printWindow?.close();
-          receiptWindows.current.set(created.id, null);
-          setQrisRedirectUrl(payment.redirectUrl);
-          setError(getApiErrorMessage(reason, 'Snap.js gagal dimuat. Buka halaman pembayaran melalui tautan di bawah.'));
-        }
-        return;
-      }
-
-      setMessage('Pesanan ' + created.orderNumber + ' berhasil dibuat dan dibayar tunai. Struk otomatis dikirim ke cetak.');
+      setMessage(`Pesanan ${created.orderNumber} lunas dan siap diproses. Struk dicetak otomatis.`);
       try {
         const detail = await api.get<{ data: CafeOrder }>('/orders/' + created.id);
         setLastOrder(detail.data.data);
-        setLastCashReceived(tendered);
+        setLastCashReceived(paymentMethod === 'CASH' ? tendered : null);
         const printed = printOrderReceipt(detail.data.data, appName, {
           cashReceived: paymentMethod === 'CASH' ? tendered : undefined,
           printWindow: printWindow ?? undefined,
         });
-        if (!printed) setError('Order berhasil dibuat, tetapi jendela cetak tidak terbuka. Izinkan pop-up atau cetak ulang dari tombol struk.');
+        if (!printed) setError('Order berhasil dibuat, tetapi cetak otomatis terhalang browser. Gunakan tombol cetak struk.');
       } catch {
         if (printWindow && !printWindow.closed) printWindow.close();
-        setError('Order sudah dibuat dan dibayar. Detail struk belum termuat; cetak ulang dari Riwayat & Laporan.');
+        setError('Order berhasil dibuat. Detail struk belum termuat; cetak ulang dari Riwayat & Laporan.');
       }
     } catch (reason) {
       if (printWindow && !printWindow.closed) printWindow.close();
@@ -196,10 +203,10 @@ export function PosPage({ onChanged, appName = 'CafePro' }: { onChanged: () => v
   }
   return (
     <div className="space-y-5">
-      <div><h2 className="text-2xl font-semibold">Orders</h2><p className="mt-1 text-sm text-[#95897b]">Pilih menu, isi detail order, lalu bayar langsung dari keranjang.</p></div>
+      <div><h2 className="text-2xl font-semibold">Orders</h2><p className="mt-1 text-sm text-[#95897b]">Pilih menu dan pembayaran. Pesanan masuk antrean setelah tombol Buat pesanan ditekan.</p></div>
       {error && <p role="alert" className="rounded-xl border border-[#613a32] bg-[#34221f] px-4 py-3 text-sm text-[#e0a18a]">{error}</p>}
       {message && <p role="status" className="rounded-xl border border-[#34513d] bg-[#1d2a21] px-4 py-3 text-sm text-[#a9c4ad]">{message}</p>}
-      {qrisRedirectUrl && <a className="inline-flex rounded-xl border border-[#806747] px-4 py-3 text-sm font-semibold text-[#d8c7ad] underline" href={qrisRedirectUrl} target="_blank" rel="noreferrer">Buka halaman pembayaran QRIS</a>}
+      {paymentIntent && <Card className={qrisPaid && qrisIntentMatches ? 'border-[#34513d]' : 'border-[#806747]'}><CardContent className="flex flex-wrap items-center justify-between gap-3 p-4"><div><p className="font-semibold">{qrisPaid && qrisIntentMatches ? 'QRIS sudah lunas' : 'Tagihan QRIS'}</p><p className="mt-1 text-xs text-[#95897b]">{paymentIntent.paymentOrderId} · {rupiah(paymentIntent.total)}{!qrisIntentMatches ? ' · Detail keranjang berubah, kembalikan ke detail tagihan sebelum membuat order.' : ''}</p></div><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={isSending} onClick={() => void openQris(paymentIntent)}>Buka QRIS lagi</Button><Button size="sm" variant="outline" disabled={isSending} onClick={() => void verifyQrisPayment(paymentIntent)}>Periksa pembayaran</Button><a className="inline-flex min-h-9 items-center rounded-xl border border-[#594a38] px-3 text-xs text-[#d8c7ad] underline" href={paymentIntent.redirectUrl} target="_blank" rel="noreferrer">Buka tautan</a></div></CardContent></Card>}
 
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
         <Card>
@@ -232,8 +239,14 @@ export function PosPage({ onChanged, appName = 'CafePro' }: { onChanged: () => v
               <label className="grid gap-2 text-xs text-[#95897b]">Prioritas<select value={priority} onChange={(event) => setPriority(event.target.value as typeof priority)} className="h-10 rounded-xl border border-[#594a38] bg-[#171513] px-3 text-sm text-[#eee7dc]"><option value="NORMAL">Normal</option><option value="URGENT">Prioritas</option></select></label>
               <label className="grid gap-2 text-xs text-[#95897b]">Catatan pesanan (opsional)<Input value={orderNote} onChange={(event) => setOrderNote(event.target.value)} placeholder="Catatan untuk semua item" /></label>
               <div className="flex items-center justify-between pt-1"><span className="text-sm text-[#95897b]">Total sementara</span><span className="text-lg font-semibold">{rupiah(subtotal)}</span></div>
-              <div className="grid gap-3 rounded-xl border border-[#3c3329] bg-[#191715] p-3"><label className="grid gap-2 text-xs text-[#95897b]">Metode pembayaran<select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value as typeof paymentMethod)} className="h-10 rounded-xl border border-[#594a38] bg-[#171513] px-3 text-sm text-[#eee7dc]"><option value="CASH">Tunai</option><option value="QRIS">QRIS · Midtrans</option></select></label>{paymentMethod === 'CASH' ? <label className="grid gap-2 text-xs text-[#95897b]">Uang diterima<Input type="number" min={subtotal} step="500" value={cashReceived} onChange={(event) => setCashReceived(event.target.value)} /><span className="text-[11px] text-[#796f64]">Kembalian: {rupiah(Math.max(0, Number(cashReceived || 0) - subtotal))}</span></label> : <p className="text-[11px] leading-5 text-[#796f64]">Tagihan QRIS Midtrans akan dibuka setelah order dibuat. Order masuk antrean setelah pembayaran terkonfirmasi.</p>}</div>
-              <Button className="w-full" size="lg" onClick={() => void submitOrder()} disabled={!cart.length || isSending}>{isSending ? 'Memproses…' : paymentMethod === 'QRIS' ? 'Buat order & bayar QRIS' : 'Buat order & bayar tunai'}</Button>
+              <div className="grid gap-3 rounded-xl border border-[#3c3329] bg-[#191715] p-3"><label className="grid gap-2 text-xs text-[#95897b]">Metode pembayaran<select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value as typeof paymentMethod)} className="h-10 rounded-xl border border-[#594a38] bg-[#171513] px-3 text-sm text-[#eee7dc]"><option value="CASH">Tunai</option><option value="QRIS">QRIS · Midtrans</option></select></label>{paymentMethod === 'CASH' ? <label className="grid gap-2 text-xs text-[#95897b]">Uang diterima<Input type="number" min={subtotal} step="500" value={cashReceived} onChange={(event) => setCashReceived(event.target.value)} /><span className="text-[11px] text-[#796f64]">Kembalian: {rupiah(Math.max(0, Number(cashReceived || 0) - subtotal))}</span></label> : <p className="text-[11px] leading-5 text-[#796f64]">Tekan Pembayaran untuk membuka QRIS Midtrans. Setelah lunas, tekan Buat pesanan agar order masuk antrean.</p>}</div>
+              {paymentMethod === 'CASH'
+                ? <Button className="w-full" size="lg" onClick={() => void submitOrder()} disabled={!cart.length || isSending}>{isSending ? 'Memproses…' : 'Buat pesanan'}</Button>
+                : !paymentIntent
+                  ? <Button className="w-full" size="lg" onClick={() => void startQrisPayment()} disabled={!cart.length || isSending}>{isSending ? 'Menyiapkan pembayaran…' : 'Pembayaran'}</Button>
+                  : qrisPaid && qrisIntentMatches
+                    ? <Button className="w-full" size="lg" onClick={() => void submitOrder()} disabled={!cart.length || isSending}>{isSending ? 'Membuat pesanan…' : 'Buat pesanan'}</Button>
+                    : <Button className="w-full" size="lg" variant="outline" onClick={() => void verifyQrisPayment(paymentIntent)} disabled={!cart.length || isSending}>{isSending ? 'Memeriksa…' : 'Periksa pembayaran QRIS'}</Button>}
             </div>
           </CardContent>
         </Card>

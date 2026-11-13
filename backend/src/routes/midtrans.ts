@@ -23,7 +23,12 @@ midtransRouter.post('/notification', async (request, response) => {
   }
 
   const order = await db.orm.public.Order.first({ orderNumber: notification.order_id });
-  if (!order) throw new HttpError(404, 'Order dari notifikasi Midtrans tidak ditemukan.', 'ORDER_NOT_FOUND');
+  // POS QRIS now creates the database order only after the cashier confirms it.
+  // A valid notification for a paid intent may arrive before that final step.
+  if (!order) {
+    response.status(200).json({ received: true, awaitingOrderCreation: true });
+    return;
+  }
   if (Number(notification.gross_amount) !== order.total) {
     throw new HttpError(400, 'Nominal notifikasi Midtrans tidak sama dengan total order.', 'MIDTRANS_AMOUNT_MISMATCH');
   }

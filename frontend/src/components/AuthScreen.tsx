@@ -1,56 +1,107 @@
-import { useState, type FormEvent } from 'react';
-import { Coffee, LockKeyhole, ShieldCheck } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { LockKeyhole } from 'lucide-react';
 import { useAuth, type UserRole } from '@/contexts/AuthContext';
 import { getApiErrorMessage } from '@/lib/api';
 import { loginSchema, newStaffSchema } from '@/lib/schemas';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
 
 const staffRoles: { value: UserRole; label: string }[] = [
   { value: 'CASHIER', label: 'Cashier' },
   { value: 'WAITER', label: 'Waiter' },
-  { value: 'BARISTA', label: 'Barista · Bar' },
-  { value: 'KITCHEN', label: 'Kitchen · Cook' },
+  { value: 'BARISTA', label: 'Barista' },
+  { value: 'KITCHEN', label: 'Cook / Kitchen' },
   { value: 'TV', label: 'TV Bar / Kitchen' },
 ];
 
+interface GoogleCredentialResponse { credential: string }
+interface GoogleIdentityApi {
+  accounts: {
+    id: {
+      initialize: (options: { client_id: string; callback: (response: GoogleCredentialResponse) => void }) => void;
+      renderButton: (parent: HTMLElement, options: Record<string, string | number | boolean>) => void;
+    };
+  };
+}
+declare global { interface Window { google?: GoogleIdentityApi } }
+
 export function AuthScreen() {
-  const { needsInitialSetup, configMessage, health, login, registerStaff, setupStaff, reloadSetup } = useAuth();
+  const { needsInitialSetup, configMessage, health, login, loginWithGoogle, registerStaff, setupStaff, reloadSetup } = useAuth();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [username, setUsername] = useState('');
   const [role, setRole] = useState<UserRole>('CASHIER');
-  const [shift, setShift] = useState('Pagi');
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [successMessage, setSuccessMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
+  const googleButtonRef = useRef<HTMLDivElement>(null);
   const isRegistering = needsInitialSetup || mode === 'register';
+  const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() ?? '';
+
+  useEffect(() => {
+    const button = googleButtonRef.current;
+    if (!button || mode !== 'login' || needsInitialSetup || !googleClientId) return;
+    let cancelled = false;
+    const renderGoogleButton = () => {
+      if (cancelled || !window.google || !googleButtonRef.current) return;
+      googleButtonRef.current.replaceChildren();
+      window.google.accounts.id.initialize({
+        client_id: googleClientId,
+        callback: (response) => {
+          setErrorMessage('');
+          setSuccessMessage('');
+          setIsSubmitting(true);
+          void loginWithGoogle(response.credential)
+            .catch((error: unknown) => setErrorMessage(getApiErrorMessage(error, 'Login Google belum berhasil.')))
+            .finally(() => setIsSubmitting(false));
+        },
+      });
+      window.google.accounts.id.renderButton(googleButtonRef.current, { theme: 'outline', size: 'large', shape: 'rectangular', text: 'continue_with', width: 160 });
+    };
+    let script = document.querySelector<HTMLScriptElement>('script[data-google-identity]');
+    if (!script) {
+      script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.defer = true;
+      script.dataset['googleIdentity'] = 'true';
+      script.onload = renderGoogleButton;
+      document.head.appendChild(script);
+    } else if (window.google) renderGoogleButton();
+    else script.addEventListener('load', renderGoogleButton, { once: true });
+    return () => { cancelled = true; };
+  }, [googleClientId, loginWithGoogle, mode, needsInitialSetup]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setErrorMessage('');
+    setSuccessMessage('');
     const result = isRegistering
-      ? newStaffSchema.safeParse({ fullName, username, email, password, role, shift })
+      ? newStaffSchema.safeParse({ fullName, username, email, password, role: needsInitialSetup ? 'CASHIER' : role, shift: 'Pagi' })
       : loginSchema.safeParse({ identifier: email, password });
-    if (!result.success) { setErrorMessage(result.error.issues[0]?.message ?? 'Periksa lagi data yang diisi.'); return; }
+    if (!result.success) { setErrorMessage(result.error.issues[0]?.message ?? 'Periksa kembali data yang diisi.'); return; }
 
     setIsSubmitting(true);
     try {
       if (isRegistering) {
-        const staffData = newStaffSchema.parse({ fullName, username, email, password, role, shift });
-        if (needsInitialSetup) await setupStaff(staffData);
-        else await registerStaff(staffData);
-        setSuccessMessage('Akun staf aktif. Menghubungkan ke CafePro…');
+        const staffData = newStaffSchema.parse({ fullName, username, email, password, role: needsInitialSetup ? 'CASHIER' : role, shift: 'Pagi' });
+        if (needsInitialSetup) {
+          await setupStaff(staffData);
+        } else {
+          await registerStaff(staffData);
+          setPassword('');
+          setMode('login');
+          setSuccessMessage('Pendaftaran berhasil. Akun bisa digunakan setelah disetujui Owner.');
+        }
       } else {
         await login(loginSchema.parse({ identifier: email, password }));
       }
     } catch (error) {
-      setErrorMessage(getApiErrorMessage(error, isRegistering ? 'Akun belum berhasil dibuat.' : 'Login belum berhasil. Coba lagi.'));
+      const message = getApiErrorMessage(error, isRegistering ? 'Pendaftaran belum berhasil.' : 'Login belum berhasil. Coba lagi.');
+      setErrorMessage(message);
       await reloadSetup();
     } finally {
       setIsSubmitting(false);
@@ -58,41 +109,32 @@ export function AuthScreen() {
   }
 
   const configMissing = Boolean(configMessage);
-
-  return <main className="min-h-screen bg-[#171513] p-4 text-[#eee7dc] sm:p-8">
-    <div className="mx-auto grid min-h-[calc(100vh-4rem)] max-w-6xl overflow-hidden rounded-[2rem] border border-[#3c3329] bg-[#1c1916] shadow-2xl lg:grid-cols-[1fr_0.86fr]">
-      <section className="relative hidden overflow-hidden border-r border-[#3c3329] bg-[radial-gradient(circle_at_78%_20%,rgba(197,161,107,0.2),transparent_30%),linear-gradient(135deg,#211d19,#171513_70%)] p-10 lg:flex lg:flex-col lg:justify-between xl:p-14">
-        <div className="absolute -right-20 bottom-10 size-80 rounded-full border border-[#594a38]/50" />
-        <div className="absolute -right-10 bottom-20 size-60 rounded-full border border-[#594a38]/40" />
-        <div className="relative flex items-center gap-3"><div className="grid size-12 place-items-center rounded-2xl bg-[#c5a16b] text-[#201a13]"><Coffee size={25} /></div><div><p className="text-xl font-semibold">CafePro</p><p className="text-xs text-[#95897b]">Good Coffee, Good Mood</p></div></div>
-        <div className="relative max-w-md"><Badge className="mb-5 gap-2"><span className="size-1.5 rounded-full bg-[#b9c9a7]" /> SISTEM KASIR KAFE</Badge><h1 className="text-4xl font-semibold leading-tight xl:text-5xl">Operasional kafe, jadi lebih rapi.</h1><p className="mt-5 max-w-sm text-sm leading-7 text-[#bcb2a6]">Kelola pesanan, pembayaran, menu, dan antrean Barista/Kitchen dari satu tempat.</p></div>
-        <p className="relative text-xs text-[#796f64]">CafePro · Aplikasi operasional lokal</p>
-      </section>
-      <section className="flex items-center justify-center p-5 sm:p-10">
-        <div className="w-full max-w-md">
-          <div className="mb-8 flex items-center gap-3 lg:hidden"><div className="grid size-11 place-items-center rounded-2xl bg-[#c5a16b] text-[#201a13]"><Coffee size={23} /></div><div><p className="text-lg font-semibold">CafePro</p><p className="text-xs text-[#95897b]">Good Coffee, Good Mood</p></div></div>
-          <div className="mb-7"><Badge className="mb-3 gap-1.5"><ShieldCheck size={13} /> AREA STAF</Badge><h2 className="text-3xl font-semibold">{needsInitialSetup ? 'Buat akun staf pertama' : mode === 'register' ? 'Daftar akun staf' : 'Masuk ke CafePro'}</h2><p className="mt-2 text-sm leading-6 text-[#95897b]">{isRegistering ? 'Pilih role sesuai pekerjaan. Akun akan aktif setelah dibuat.' : 'Masukkan email atau ID akun dan password staf.'}</p></div>
-          {configMissing && <Card className="mb-5 border-[#665337] bg-[#2b241c]"><CardHeader className="pb-2"><CardTitle className="flex items-center gap-2 text-sm"><LockKeyhole size={16} /> Setup lokal belum lengkap</CardTitle></CardHeader><CardContent><p className="text-sm leading-6 text-[#d8c7ad]">{configMessage}</p>{health && <p className="mt-2 text-xs text-[#95897b]">API: aktif · Database: {health.databaseConfigured ? 'siap' : 'belum siap'} · Login: {health.authenticationConfigured ? 'siap' : 'belum siap'}</p>}<Button type="button" variant="outline" size="sm" className="mt-3" onClick={() => void reloadSetup()}>Cek lagi</Button></CardContent></Card>}
-          <Card><CardHeader><CardTitle className="text-lg">{isRegistering ? 'Detail akun staf' : 'Login staf'}</CardTitle><CardDescription>{isRegistering ? 'Password minimal 12 karakter.' : 'Menu akan menyesuaikan role akun.'}</CardDescription></CardHeader><CardContent>
-            <form onSubmit={handleSubmit} className="space-y-4">
-              {isRegistering && <label className="grid gap-2 text-sm text-[#bcb2a6]">Nama lengkap<Input value={fullName} onChange={(event) => setFullName(event.target.value)} autoComplete="name" placeholder="Nama staf" disabled={configMissing} /></label>}
-              <label className="grid gap-2 text-sm text-[#bcb2a6]">{isRegistering ? 'Email' : 'Email atau ID akun'}<Input type={isRegistering ? 'email' : 'text'} value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="username" placeholder={isRegistering ? 'nama@cafe.local' : 'nama@cafe.local atau ID akun'} disabled={configMissing} /></label>
-              {isRegistering && <>
-                <label className="grid gap-2 text-sm text-[#bcb2a6]">ID akun<Input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" placeholder="nama.panggilan" disabled={configMissing} /></label>
-                <label className="grid gap-2 text-sm text-[#bcb2a6]">Role staf<select value={role} onChange={(event) => setRole(event.target.value as UserRole)} className="h-11 rounded-xl border border-[#594a38] bg-[#171513] px-3 text-sm text-[#eee7dc]" disabled={configMissing}>{staffRoles.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
-                <label className="grid gap-2 text-sm text-[#bcb2a6]">Shift<Input value={shift} onChange={(event) => setShift(event.target.value)} placeholder="Pagi" disabled={configMissing} /></label>
-              </>}
-              <label className="grid gap-2 text-sm text-[#bcb2a6]">Password<Input type={showPassword ? 'text' : 'password'} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={isRegistering ? 'new-password' : 'current-password'} placeholder={isRegistering ? 'Minimal 12 karakter' : 'Masukkan password'} disabled={configMissing} /></label>
-              {isRegistering && <label className="flex items-center gap-2 text-xs text-[#95897b]"><input type="checkbox" checked={showPassword} onChange={(event) => setShowPassword(event.target.checked)} /> Tampilkan password sementara</label>}
-              {successMessage && <p role="status" className="rounded-xl border border-[#34513d] bg-[#1d2a21] px-3 py-2 text-sm text-[#a9c4ad]">{successMessage}</p>}
-              {errorMessage && <p role="alert" className="rounded-xl border border-[#613a32] bg-[#34221f] px-3 py-2 text-sm text-[#e0a18a]">{errorMessage}</p>}
-              <Button type="submit" className="w-full" disabled={configMissing || isSubmitting}>{isSubmitting ? 'Tunggu sebentar…' : needsInitialSetup ? 'Buat akun staf' : mode === 'register' ? 'Buat akun staf' : 'Masuk'}</Button>
-            </form>
-          </CardContent></Card>
-          {!needsInitialSetup && <div className="mt-4 flex flex-col items-center gap-2 text-sm text-[#95897b]">{mode === 'login' ? <p>Belum punya akun staf? <button className="font-semibold text-[#d8b77e] hover:underline" onClick={() => { setMode('register'); setErrorMessage(''); setSuccessMessage(''); }}>Daftar di sini</button></p> : <button className="font-semibold text-[#d8b77e] hover:underline" onClick={() => { setMode('login'); setErrorMessage(''); setSuccessMessage(''); }}>Kembali ke login</button>}</div>}
-          <p className="mt-5 text-center text-xs leading-5 text-[#796f64]">Sistem ini memakai database PostgreSQL lokal untuk menyimpan order dan checklist bersama.</p>
-        </div>
-      </section>
-    </div>
+  return <main className="grid min-h-screen place-items-center bg-[#171513] px-4 py-8 text-[#eee7dc]">
+    <section className="w-full max-w-[320px]">
+      <Card className="rounded-xl border-[#342b24] bg-[#1e1b18] shadow-[0_18px_50px_rgba(0,0,0,0.18)]">
+        <CardHeader className="gap-1.5 p-4 pb-3">
+          <CardTitle className="text-sm">{needsInitialSetup ? 'Buat akun Owner' : mode === 'register' ? 'Daftar akun staf' : 'Login staf'}</CardTitle>
+          <CardDescription className="text-[11px]">{isRegistering ? needsInitialSetup ? 'Setup awal untuk akun Joseph Sterling.' : 'Akun baru menunggu persetujuan Owner.' : 'Masuk untuk memulai.'}</CardDescription>
+        </CardHeader>
+        <CardContent className="px-4 pb-4">
+          {configMissing && <div className="mb-4 rounded-xl border border-[#665337] bg-[#2b241c] p-3 text-sm text-[#d8c7ad]"><div className="flex items-center gap-2 font-medium"><LockKeyhole size={15} /> Server belum siap</div><p className="mt-2 leading-5">{configMessage}</p>{health && <p className="mt-2 text-xs text-[#95897b]">Database {health.databaseConfigured ? 'siap' : 'belum siap'} · Login {health.authenticationConfigured ? 'siap' : 'belum siap'}</p>}<Button type="button" variant="outline" size="sm" className="mt-3" onClick={() => void reloadSetup()}>Cek lagi</Button></div>}
+          <form onSubmit={handleSubmit} className="space-y-3">
+            {isRegistering && <>
+              <label className="grid gap-1.5 text-[10px] text-[#bcb2a6]">Nama lengkap<Input className="h-9 text-xs" aria-label="Nama lengkap" value={fullName} onChange={(event) => setFullName(event.target.value)} autoComplete="name" placeholder={needsInitialSetup ? 'Joseph Sterling' : 'Nama lengkap'} disabled={configMissing} /></label>
+              <label className="grid gap-1.5 text-[10px] text-[#bcb2a6]">ID akun<Input className="h-9 text-xs" aria-label="ID akun" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" placeholder="ID akun" disabled={configMissing} /></label>
+            </>}
+            <label className="grid gap-1.5 text-[10px] text-[#bcb2a6]">{isRegistering ? 'Email' : 'Email atau ID akun'}<Input className="h-9 text-xs" aria-label={isRegistering ? 'Email' : 'Email atau ID akun'} type={isRegistering ? 'email' : 'text'} value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="username" placeholder={isRegistering ? 'nama@cafe.local' : 'nama@cafe.local atau ID akun'} disabled={configMissing} /></label>
+            {mode === 'register' && !needsInitialSetup && <label className="grid gap-1.5 text-[10px] text-[#bcb2a6]">Role staf<select value={role} onChange={(event) => setRole(event.target.value as UserRole)} className="h-9 rounded-lg border border-[#594a38] bg-[#171513] px-3 text-xs text-[#eee7dc]" disabled={configMissing}>{staffRoles.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>}
+            <label className="grid gap-1.5 text-[10px] text-[#bcb2a6]">Password<Input className="h-9 text-xs" aria-label="Password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={isRegistering ? 'new-password' : 'current-password'} placeholder={isRegistering ? 'Minimal 12 karakter' : 'Masukkan password'} disabled={configMissing} /></label>
+            {successMessage && <p role="status" className="rounded-xl border border-[#34513d] bg-[#1d2a21] px-3 py-2 text-sm text-[#a9c4ad]">{successMessage}</p>}
+            {errorMessage && <p role="alert" className="rounded-xl border border-[#613a32] bg-[#34221f] px-3 py-2 text-sm text-[#e0a18a]">{errorMessage}</p>}
+            <Button type="submit" className="h-9 w-full rounded-lg text-xs" disabled={configMissing || isSubmitting}>{isSubmitting ? 'Tunggu sebentar…' : needsInitialSetup ? 'Buat akun Owner' : mode === 'register' ? 'Daftar' : 'Masuk'}</Button>
+          </form>
+          {!needsInitialSetup && mode === 'register' && <p className="pt-1 text-center text-xs text-[#95897b]"><button className="font-semibold text-[#d8b77e] hover:underline" onClick={() => { setMode('login'); setErrorMessage(''); setSuccessMessage(''); }}>Kembali ke login</button></p>}
+        </CardContent>
+      </Card>
+      {!isRegistering && <div className="mt-2 flex min-h-9 justify-center">{googleClientId ? <div ref={googleButtonRef} /> : <button type="button" className="h-8 rounded-md border border-[#d4d4d4] bg-white px-4 text-xs text-[#333] opacity-70" disabled><span className="mr-2 font-bold text-[#4285f4]">G</span>Continue with Google</button>}</div>}
+      {!needsInitialSetup && <p className="mt-3 text-center text-[10px] text-[#95897b]">{mode === 'login' ? <>Belum punya akun staf? <button className="font-semibold text-[#d8b77e] hover:underline" onClick={() => { setMode('register'); setErrorMessage(''); setSuccessMessage(''); }}>Daftar di sini</button></> : 'Akun staf dapat login setelah disetujui Owner.'}</p>}
+    </section>
   </main>;
 }
